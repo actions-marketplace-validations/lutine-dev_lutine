@@ -198,6 +198,31 @@ The action posts one comment and updates it on every push. `fail-on` fails the j
 
 For several regions or a matrix, start from the [example workflow](examples/github-actions/terraform-plan-review.yml). To pin the action to a commit, see [Pinning and verifying](#pinning-and-verifying).
 
+### Use it with a coding agent
+
+Coding agents often run plans while they work. With Lutine, the agent reads a short review with secrets masked, and an exit code tells it when to stop and ask. Install the CLI, then paste this into your `AGENTS.md` or `CLAUDE.md`:
+
+````markdown
+## Terraform plans
+
+Before you apply a change, or say that it is safe, review its plan with Lutine:
+
+```bash
+terraform plan -out=plan.tfplan > /dev/null && terraform show -json plan.tfplan | lutine render --fail-on high
+```
+
+- Read this review, not the plan text or the plan JSON. Those can hold secrets in plain text.
+- Exit code 0: the risk is below high. Still check that the review shows only the change you were asked for.
+- Exit code 2: the risk is high or critical. Do not apply. Show the user the risk findings and ask.
+- Any other exit code: there is no review. Fix the error, and do not apply.
+- Apply only the plan you reviewed: `terraform apply plan.tfplan`. After any edit, review again.
+- `plan.tfplan` holds secrets. Do not commit it.
+````
+
+With OpenTofu, write `tofu` instead of `terraform`.
+
+An agent can ignore instructions, so keep `fail-on` in CI as the real check. The masking has limits too: see [what it can't find](docs/security-model.md#limits-of-unmarked-secret-detection).
+
 ## What It Does
 
 1. **Local Secret Firewall (`pkg/scrub`)**:
