@@ -15,7 +15,7 @@ FROM ghcr.io/runatlantis/atlantis:v0.50.0@sha256:83570c831dd301871704b02375a2091
 COPY --from=ghcr.io/opentofu/opentofu:1.13.13-minimal@sha256:2cacb6e552b6f985af5bd6f8b47f7ac23c4454c04c1d738f87f2477b7d9ee7dd /usr/local/bin/tofu /usr/local/bin/tofu
 
 # Copy the static lutine binary into PATH
-COPY --from=ghcr.io/lutine-dev/lutine:0.1.10@sha256:13e2a6f8e56b052d6a76ebbdf6c2f5eaa2b5ba87142734a4dfd5f1ccc0143fd0 /lutine /usr/local/bin/lutine
+COPY --from=ghcr.io/lutine-dev/lutine:0.1.11@sha256:80d01e08534160758ad788ceaa9c4c13868a3d29f3ffa8becb4c9b6c4ddfd458 /lutine /usr/local/bin/lutine
 
 # Show the review instead of the raw plan in PR comments (step 3)
 COPY lutine.tmpl /etc/atlantis/templates/lutine.tmpl
