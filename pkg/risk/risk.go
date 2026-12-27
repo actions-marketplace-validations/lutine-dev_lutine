@@ -158,6 +158,7 @@ var workloadFragments = []string{
 	"ecs_service",
 	"kubernetes_deployment",
 	"kubernetes_daemonset",
+	"kubernetes_stateful_set",
 	"kubernetes_daemon_set", // kubernetes_daemon_set_v1 has another spelling than kubernetes_daemonset
 	"helm_release",
 	"cloud_run_service",
