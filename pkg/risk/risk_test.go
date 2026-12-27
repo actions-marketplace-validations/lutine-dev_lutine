@@ -474,6 +474,19 @@ func TestStatefulTypes(t *testing.T) {
 	}
 }
 
+func TestWorkloadTypes(t *testing.T) {
+	diffs := []semantic.AttrDiff{{Path: "spec", Action: "update", Format: "scalar", Before: "a", After: "b"}}
+	for _, rt := range []string{
+		"kubernetes_deployment", "kubernetes_deployment_v1", "kubernetes_daemonset", "kubernetes_daemon_set_v1",
+		"nomad_job", "aws_ecs_service", "helm_release", "google_cloud_run_v2_service", "aws_lambda_function",
+	} {
+		lvl, reasons := EvaluateResource(rt, "update", diffs)
+		if lvl != Medium || !strings.Contains(strings.Join(reasons, "; "), "in-place update may restart workload") {
+			t.Errorf("update of %s = (%q, %v), want medium workload restart", rt, lvl, reasons)
+		}
+	}
+}
+
 func TestSecurityBoundaryResources(t *testing.T) {
 	normalDiff := []semantic.AttrDiff{{Path: "policy", Action: "update", Format: "scalar", Before: "a", After: "b"}}
 	fmtOnlyDiff := []semantic.AttrDiff{{Path: "policy", Action: "update", Format: "json", FormattingOnly: true}}
