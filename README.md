@@ -4,7 +4,7 @@ Runner-agnostic OpenTofu and Terraform **plan review & risk CLI** *(early beta, 
 
 Lutine turns multi-megabyte Terraform/OpenTofu plans into scrubbed, semantically diffed, cross-project deduplicated pull-request reviews — working alongside **Atlantis, GitHub Actions, Spacelift, Stategraph, or HCP Terraform** with zero runner migration.
 
-**[Open an interactive sample review](https://lutine.dev/sample-review.html)** · **[Local Quick Start](#quick-start)** · **[GitHub Action](#github-action-inputs)** · **[Atlantis (Zero Fork)](examples/atlantis/README.md)** · **[Self-Hosted Review Server](https://lutine.dev/server/)**
+**[Open an interactive sample review](https://lutine.dev/sample-review.html)** · **[Local Quick Start](#quick-start)** · **[GitHub Action](#use-it-in-github-actions)** · **[Atlantis (Zero Fork)](examples/atlantis/README.md)** · **[Self-Hosted Review Server](https://lutine.dev/server/)**
 
 The name comes from the Lutine bell at Lloyd's of London, rung in the underwriting room when news arrived of an overdue ship.
 
@@ -181,6 +181,22 @@ brew install lutine-dev/tap/lutine
 ```
 
 You can also download a binary from [Releases](https://github.com/lutine-dev/lutine/releases).
+
+### Use it in GitHub Actions
+
+Add these steps after `terraform plan -out=plan.tfplan`. The job needs `pull-requests: write` to post the comment.
+
+```yaml
+- run: terraform show -json plan.tfplan > plan.json
+- uses: lutine-dev/lutine@v0.1.11
+  with:
+    plans: plan.json
+    fail-on: critical
+```
+
+The action posts one comment and updates it on every push. `fail-on` fails the job when the review reaches that risk level. `plan.json` holds the secrets of the plan in plain text, so never upload it as an artifact.
+
+For several regions or a matrix, start from the [example workflow](examples/github-actions/terraform-plan-review.yml). To pin the action to a commit, see [Pinning and verifying](#pinning-and-verifying).
 
 ## What It Does
 
