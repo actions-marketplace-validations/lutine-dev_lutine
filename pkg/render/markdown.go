@@ -178,13 +178,6 @@ func renderMetadata(b *bundle.Bundle) string {
 	if b.PlanHash != "" {
 		parts = append(parts, fmt.Sprintf("Plan hash: `%s`", shortHash(b.PlanHash)))
 	}
-	if b.Summary.RawBytes > 0 && b.Summary.CompactBytes > 0 && b.Summary.RawBytes > b.Summary.CompactBytes {
-		pct := float64(b.Summary.RawBytes-b.Summary.CompactBytes) / float64(b.Summary.RawBytes) * 100
-		if pct >= 1 {
-			parts = append(parts, fmt.Sprintf("Compressed %s → %s (%.0f%% smaller)",
-				formatBytes(b.Summary.RawBytes), formatBytes(b.Summary.CompactBytes), pct))
-		}
-	}
 	if n := driftCount(b); n > 0 {
 		parts = append(parts, fmt.Sprintf("Drift: %d", n))
 	}
@@ -351,11 +344,17 @@ func findingList(findings []bundle.RiskFinding) entryList {
 
 func changeLists(b *bundle.Bundle) []entryList {
 	var lists []entryList
+	var highFindings []bundle.RiskFinding
+	for _, f := range b.RiskFindings {
+		if risk.Rank(f.Severity) >= risk.Rank(risk.High) && len(f.Targets) > 0 {
+			highFindings = append(highFindings, f)
+		}
+	}
 	if n := len(b.DiffGroups); n > 0 {
-		lists = append(lists, groupList(fmt.Sprintf("#### Grouped Changes (%d unique diff group(s))\n\n", n), "diff group(s)", b.DiffGroups))
+		lists = append(lists, groupList(fmt.Sprintf("#### Grouped Changes (%d unique diff group(s))\n\n", n), "diff group(s)", b.DiffGroups, highFindings))
 	}
 	if n := len(b.DriftGroups); n > 0 {
-		lists = append(lists, groupList(fmt.Sprintf("#### Detected Drift (%d group(s))\n\n", n), "drift group(s)", b.DriftGroups))
+		lists = append(lists, groupList(fmt.Sprintf("#### Detected Drift (%d group(s))\n\n", n), "drift group(s)", b.DriftGroups, nil))
 	}
 	if n := len(b.OutputChanges); n > 0 {
 		lists = append(lists, entryList{
@@ -379,13 +378,15 @@ func changeLists(b *bundle.Bundle) []entryList {
 	return lists
 }
 
-func groupList(heading, kind string, groups []bundle.DiffGroup) entryList {
+func groupList(heading, kind string, groups []bundle.DiffGroup, highFindings []bundle.RiskFinding) entryList {
+	autoOpenRoutine := len(groups) == 1 && isShortRoutineGroup(groups[0])
 	return entryList{
 		heading: heading,
 		kind:    kind,
 		n:       len(groups),
 		entry: func(i, budget int) (string, bool) {
-			if s := renderGroupMarkdown(i+1, groups[i]); len(s) <= budget {
+			forceOpen := autoOpenRoutine || groupMatchesAnyFinding(groups[i], highFindings)
+			if s := renderGroupMarkdown(i+1, groups[i], forceOpen); len(s) <= budget {
 				return s, true
 			}
 			// Always try to cut the first group rather than show none, but cut a later one
@@ -393,9 +394,44 @@ func groupList(heading, kind string, groups []bundle.DiffGroup) entryList {
 			if i > 0 && budget < 600 {
 				return "", false
 			}
-			return renderGroupMarkdownWithBudget(i+1, groups[i], budget), false
+			return renderGroupMarkdownWithBudget(i+1, groups[i], budget, forceOpen), false
 		},
 	}
+}
+
+func groupMatchesAnyFinding(g bundle.DiffGroup, findings []bundle.RiskFinding) bool {
+	if len(findings) == 0 || len(g.Members) == 0 {
+		return false
+	}
+	memberKeys := make(map[string]bool, len(g.Members)*3)
+	for _, m := range g.Members {
+		memberKeys[m.Project+":"+m.Address] = true
+		memberKeys[m.Address] = true
+		memberKeys[m.Project] = true
+	}
+	for _, f := range findings {
+		for _, raw := range f.Targets {
+			if t := strings.TrimSpace(raw); t != "" && memberKeys[t] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isShortRoutineGroup(g bundle.DiffGroup) bool {
+	if len(g.AttrDiffs) == 0 || len(g.AttrDiffs) > 2 {
+		return false
+	}
+	for _, ad := range g.AttrDiffs {
+		if ad.Sensitive || ad.UnifiedDiff != "" {
+			return false
+		}
+		if len(ad.Path) > 80 || len(fmt.Sprint(ad.Before)) > 80 || len(fmt.Sprint(ad.After)) > 80 {
+			return false
+		}
+	}
+	return true
 }
 
 // outputTarget names the output, or the part of it that changed if the diff covers only that part.
@@ -462,9 +498,9 @@ func formatGroupAction(g bundle.DiffGroup) string {
 
 // renderGroupOpening opens a group's <details>. Markdown is not parsed inside <summary>, so
 // this line is HTML.
-func renderGroupOpening(num int, g bundle.DiffGroup) string {
+func renderGroupOpening(num int, g bundle.DiffGroup, forceOpen bool) string {
 	open := ""
-	if risk.Rank(g.Risk) >= risk.Rank(risk.High) || g.Action == "delete" || g.Action == "replace" || g.Action == "unsupported" {
+	if forceOpen || risk.Rank(g.Risk) >= risk.Rank(risk.High) || g.Action == "delete" || g.Action == "replace" || g.Action == "unsupported" {
 		open = " open"
 	}
 	title := fmt.Sprintf("%s <b>%d. %s (%s)</b> — %d resource(s)",
@@ -478,9 +514,9 @@ func renderGroupOpening(num int, g bundle.DiffGroup) string {
 	return fmt.Sprintf("<details%s>\n<summary>%s</summary>\n\n", open, title)
 }
 
-func renderGroupHeaderMarkdown(num int, g bundle.DiffGroup) string {
+func renderGroupHeaderMarkdown(num int, g bundle.DiffGroup, forceOpen bool) string {
 	var sb strings.Builder
-	sb.WriteString(renderGroupOpening(num, g))
+	sb.WriteString(renderGroupOpening(num, g, forceOpen))
 
 	if len(g.RiskReasons) > 0 {
 		sb.WriteString("Risk: " + plainText(strings.Join(g.RiskReasons, "; "), wrapCode) + "\n\n")
@@ -512,9 +548,9 @@ func renderGroupHeaderMarkdown(num int, g bundle.DiffGroup) string {
 	return sb.String()
 }
 
-func renderGroupMarkdown(num int, g bundle.DiffGroup) string {
+func renderGroupMarkdown(num int, g bundle.DiffGroup, forceOpen bool) string {
 	var sb strings.Builder
-	sb.WriteString(renderGroupHeaderMarkdown(num, g))
+	sb.WriteString(renderGroupHeaderMarkdown(num, g, forceOpen))
 	for _, d := range g.AttrDiffs {
 		sb.WriteString(renderAttrDiffMarkdown(d))
 	}
@@ -524,10 +560,10 @@ func renderGroupMarkdown(num int, g bundle.DiffGroup) string {
 
 // renderGroupMarkdownWithBudget cuts a group down to budget bytes, or returns "" if not even
 // its title fits.
-func renderGroupMarkdownWithBudget(num int, g bundle.DiffGroup, budget int) string {
-	header := renderGroupHeaderMarkdown(num, g)
+func renderGroupMarkdownWithBudget(num int, g bundle.DiffGroup, budget int, forceOpen bool) string {
+	header := renderGroupHeaderMarkdown(num, g, forceOpen)
 	if len(header)+len(detailsCloseTag) > budget {
-		minimal := renderGroupOpening(num, g) + "... (truncated)\n" + detailsCloseTag
+		minimal := renderGroupOpening(num, g, forceOpen) + "... (truncated)\n" + detailsCloseTag
 		if len(minimal) > budget {
 			return ""
 		}
