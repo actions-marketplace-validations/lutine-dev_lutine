@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 LABEL org.opencontainers.image.title="lutine" \
-      org.opencontainers.image.description="Runner-agnostic OpenTofu/Terraform Plan Review & Risk CLI" \
+      org.opencontainers.image.description="Terraform and OpenTofu plan review CLI for pull requests" \
       org.opencontainers.image.source="https://github.com/lutine-dev/lutine" \
       org.opencontainers.image.licenses="Apache-2.0"
 

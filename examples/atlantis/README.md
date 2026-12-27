@@ -6,10 +6,13 @@ Atlantis runs the workflow once per project, so standalone `lutine render` revie
 
 ## 1. Bundle `lutine` into your Atlantis Image
 
-Add two `COPY` lines to your custom Atlantis `Dockerfile`, with [lutine.tmpl](lutine.tmpl) next to it:
+Add these `COPY` lines to your custom Atlantis `Dockerfile`, with [lutine.tmpl](lutine.tmpl) and your `.lutine.yaml` next to it:
 
 ```dockerfile
-FROM ghcr.io/runatlantis/atlantis:v0.31.0@sha256:f9e0b6ff14b1313b169e4ca128a578fc719745f61114e468afab0d4cbcda575e
+FROM ghcr.io/runatlantis/atlantis:v0.50.0@sha256:83570c831dd301871704b02375a20914a2d14cdb3192ea66170877e4aad05832
+
+# Atlantis images since v0.49.0 contain no OpenTofu or Terraform, and the workflow steps call `tofu`
+COPY --from=ghcr.io/opentofu/opentofu:1.13.13-minimal@sha256:2cacb6e552b6f985af5bd6f8b47f7ac23c4454c04c1d738f87f2477b7d9ee7dd /usr/local/bin/tofu /usr/local/bin/tofu
 
 # Copy the static lutine binary into PATH
 COPY --from=ghcr.io/lutine-dev/lutine:0.1.10@sha256:13e2a6f8e56b052d6a76ebbdf6c2f5eaa2b5ba87142734a4dfd5f1ccc0143fd0 /lutine /usr/local/bin/lutine
@@ -31,11 +34,12 @@ Mount [repos.yaml](repos.yaml) into your Atlantis container (e.g. `/etc/atlantis
 
 ```bash
 atlantis server \
+  --tf-distribution=opentofu \
   --repo-config=/etc/atlantis/repos.yaml \
   --markdown-template-overrides-dir=/etc/atlantis/templates
 ```
 
-The workflow runs `tofu show -json "$PLANFILE"` immediately after `plan` and pipes it into `lutine render --atlantis-markers`, so the plan JSON never leaves the pod. Use the binary that Atlantis plans with: `tofu` with `--tf-distribution=opentofu`, otherwise change the step to `terraform show`.
+The workflow runs `tofu show -json "$PLANFILE"` immediately after `plan` and pipes it into `lutine render --atlantis-markers`, so the plan JSON never leaves the pod. Use the binary that Atlantis plans with. For Terraform, copy `terraform` into the image instead of `tofu`, leave out `--tf-distribution=opentofu`, and change the step to `terraform show`.
 
 ## 3. Show Only the Review in Plan Comments
 
@@ -64,7 +68,7 @@ To keep the plan out of failed plan comments as well, replace the `plan` step in
     output: hide
 ```
 
-This gives up what the built-in step does: selecting the workspace, passing on arguments from `atlantis plan -- ...`, loading `env/<workspace>.tfvars`, and the plan totals and "no changes" detection that Atlantis reads from the output. If the plan command itself fails, its output is still posted.
+This gives up what the built-in step does: selecting the workspace, passing on arguments from `atlantis plan -- ...`, loading `env/<workspace>.tfvars`, and the plan totals and "no changes" detection that Atlantis reads from the output. If the plan command itself fails, the comment shows only the exit status, the command and the directory (Atlantis v0.50.0). Its output is on the Atlantis job page. Older Atlantis versions may still post it.
 
 ## 4. Custom Risk Rules & Config Trust Boundary
 
