@@ -188,7 +188,7 @@ Add these steps after `terraform plan -out=plan.tfplan`. The job needs `pull-req
 
 ```yaml
 - run: terraform show -json plan.tfplan > plan.json
-- uses: lutine-dev/lutine@v0.1.11
+- uses: lutine-dev/lutine@v0.1.12
   with:
     plans: plan.json
     fail-on: critical
