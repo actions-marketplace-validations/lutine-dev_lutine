@@ -1,5 +1,5 @@
 name: "Lutine Plan Review"
-description: "Scrub, semantically diff, deduplicate across projects/regions, risk-score, and post a single sticky PR review for OpenTofu/Terraform plans."
+description: "Turn Terraform and OpenTofu plans into one short pull request comment, with secrets masked and risky changes flagged"
 author: "lutine-dev"
 
 branding:
