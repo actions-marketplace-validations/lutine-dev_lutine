@@ -17,7 +17,8 @@
 # Optional:
 #   LUTINE_PUBLIC_URL          browser-reachable base URL for PR links when LUTINE_SERVER_URL is cluster-internal
 #   LUTINE_ALLOW_INSECURE_HTTP set to 1 only if LUTINE_SERVER_URL uses plain http:// inside a private cluster
-#   LUTINE_PUSH_FAIL_OPEN      set to 1 to warn instead of failing `plan` when Lutine Server is unreachable
+#   LUTINE_PUSH_FAIL_OPEN      set to 1 to warn in the plan comment instead of failing `plan` when the upload fails.
+#                              The optional Conftest step below still fails `plan` while the server is down.
 #
 # Runner trust boundary: `LUTINE_TOKEN` and `LUTINE_PLAN_DIGEST_KEY` sit in the Atlantis process
 # environment where PR-controlled Terraform/OpenTofu code runs during `plan`. `lutine verify` catches
@@ -43,11 +44,12 @@ workflows:
         # Convert the binary plan file to JSON in memory, scrub locally inside the Atlantis pod,
         # and upload only the scrubbed-plan.v1 artifact to Lutine Server.
         # Replace `tofu` with `terraform` unless Atlantis plans with OpenTofu (`--tf-distribution=opentofu`).
-        # By default, an unreachable Lutine Server fails `plan`. Set LUTINE_PUSH_FAIL_OPEN=1 to log a
-        # visible warning and let `plan` finish instead (`apply` remains fail-closed either way).
+        # By default, an unreachable Lutine Server fails `plan`. With LUTINE_PUSH_FAIL_OPEN=1, `plan`
+        # finishes and the last plan step puts a warning in the comment (`apply` stays fail-closed).
         - run: |
             set -euo pipefail
             project="${PROJECT_NAME:-${REPO_REL_DIR}/${WORKSPACE}}"
+            rm -f "$PLANFILE.not-uploaded"
             if ! tofu show -json "$PLANFILE" | lutine push \
               --aggregate \
               --server "${LUTINE_SERVER_URL}" \
@@ -58,7 +60,8 @@ workflows:
               --author "${USER_NAME}" \
               --runner atlantis; then
               if [ "${LUTINE_PUSH_FAIL_OPEN:-0}" = "1" ]; then
-                echo "Warning: Lutine review upload failed (server unreachable); continuing plan because LUTINE_PUSH_FAIL_OPEN=1." >&2
+                echo "Warning: Lutine review upload failed; continuing plan because LUTINE_PUSH_FAIL_OPEN=1." >&2
+                touch "$PLANFILE.not-uploaded" # tells the last plan step to say so in the comment
               else
                 exit 1
               fi
@@ -92,10 +95,13 @@ workflows:
         # instead of the raw plan, where secrets that are not marked as sensitive are readable.
         - run: |
             review_base="${LUTINE_PUBLIC_URL:-${LUTINE_SERVER_URL}}"
-            review_base="${review_base%/}"
-            printf '%s\n' '<!-- LUTINE_START -->' \
-              "[Open the review](${review_base}/r/${BASE_REPO_OWNER}/${BASE_REPO_NAME}/pull/${PULL_NUM})" \
-              '<!-- LUTINE_END -->'
+            review="${review_base%/}/r/${BASE_REPO_OWNER}/${BASE_REPO_NAME}/pull/${PULL_NUM}"
+            message="[Open the review](${review})"
+            if [ -e "$PLANFILE.not-uploaded" ]; then
+              message=":warning: **This plan was not uploaded to Lutine.** Its output is on the Atlantis job page. \
+            When the Lutine server is back, plan this project again. Until then, [the review](${review}) shows an older plan or none."
+            fi
+            printf '%s\n' '<!-- LUTINE_START -->' "${message}" '<!-- LUTINE_END -->'
     apply:
       steps:
         # Pre-apply integrity check: verifies the exact saved plan matches the approved
@@ -151,8 +157,8 @@ workflows:
               exit "${rc}"
             fi
             # Stream apply progress to the Control Tower ledger, scrub diagnostics locally,
-            # and echo concise human-readable progress to Atlantis. Keep this command last: the
-            # step ends with its exit code, which is the one of `tofu apply`.
+            # and echo concise human-readable progress to Atlantis. If `tofu apply` fails, the step
+            # ends here with its exit code.
             lutine report-apply \
               --server "${LUTINE_SERVER_URL}" \
               --project "${project}" \
@@ -163,11 +169,20 @@ workflows:
               --runner atlantis \
               --plan "$dir/plan.json" \
               -- tofu apply -input=false -no-color -json "$PLANFILE"
+            # Atlantis' own `apply` step does this too. With the file left behind, a later
+            # `atlantis apply` for the whole pull request stops at this project.
+            rm -f "$PLANFILE"
 
-# Emergency break-glass workflow (server-side only; never allow PR branches to select it via `allowed_overrides`):
-# If Lutine Server is down during an urgent fix, a platform operator with access to server-side `repos.yaml`
-# can temporarily switch a repo to `workflow: lutine-break-glass` after a second reviewer verifies the plan
-# and confirms no competing PR holds live unmerged changes, then record the incident ticket and switch back.
+# Emergency break-glass workflow, for an urgent fix while Lutine Server is down. Only a platform operator
+# with access to this server-side file may use it; never let PR branches select it via `allowed_overrides`.
+#   1. A second reviewer checks the plan and confirms that no competing PR holds live unmerged changes.
+#   2. Uncomment the workflow, set `workflow: lutine-break-glass` for the repo above, and restart Atlantis,
+#      which reads this file only at startup. Plans that are already saved in its data directory still apply.
+#   3. When the server is back, switch the repo to `workflow: lutine-server` and restart Atlantis again.
+#   4. Report each break-glass apply from the Atlantis container. Lutine did not see them, and until they are
+#      reported it does not block other PRs from undoing them. Use `failed_partial` if an apply stopped halfway:
+#        lutine report-apply --repo owner/name --pr 123 --project <name in the review> --commit <head SHA> \
+#          --actor <who applied> --runner atlantis --status succeeded --summary "Break-glass apply, INC-123"
 #   lutine-break-glass:
 #     plan:
 #       steps:
@@ -176,5 +191,7 @@ workflows:
 #     apply:
 #       steps:
 #         - run: |
+#             set -euo pipefail
 #             echo "BREAK-GLASS APPLY: Lutine verify bypassed by server-side repos.yaml (${LUTINE_BREAK_GLASS_REASON:-incident})"
 #             tofu apply -input=false -no-color "$PLANFILE"
+#             rm -f "$PLANFILE"

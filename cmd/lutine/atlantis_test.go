@@ -20,17 +20,23 @@ import (
 	"github.com/lutine-dev/lutine/pkg/scrub"
 )
 
-// atlantisSteps returns the scripts of examples/atlantis/repos-server.yaml: the optional policy
-// step, which is commented out there, and the apply step.
-func atlantisSteps(t *testing.T) (policy, apply string) {
+type atlantisScripts struct{ push, policy, comment, apply, breakGlass string }
+
+// atlantisSteps returns the scripts of examples/atlantis/repos-server.yaml, with the optional policy
+// step and the break-glass workflow, which are commented out there.
+func atlantisSteps(t *testing.T) atlantisScripts {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "atlantis", "repos-server.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(string(raw), "\n")
-	inside := false
+	inside, breakGlass := false, false
 	for i, line := range lines {
+		if breakGlass = breakGlass || line == "#   lutine-break-glass:"; breakGlass {
+			lines[i] = strings.TrimPrefix(line, "# ")
+			continue
+		}
 		text, comment := strings.CutPrefix(line, "        # ")
 		inside = comment && (text == "- run: |" || inside && strings.HasPrefix(text, "    "))
 		if inside {
@@ -56,7 +62,13 @@ func atlantisSteps(t *testing.T) (policy, apply string) {
 		return ""
 	}
 	w := doc.Workflows["lutine-server"]
-	return find(w.Plan, "lutine report-policy"), find(w.Apply, "lutine verify")
+	return atlantisScripts{
+		push:       find(w.Plan, "lutine push"),
+		policy:     find(w.Plan, "lutine report-policy"),
+		comment:    find(w.Plan, "LUTINE_START"),
+		apply:      find(w.Apply, "lutine verify"),
+		breakGlass: find(doc.Workflows["lutine-break-glass"].Apply, "BREAK-GLASS"),
+	}
 }
 
 // atlantisServer stands in for Lutine Server. Requests to a path in meet wait until that many
@@ -174,6 +186,11 @@ func (j *atlantisJob) applied() string {
 	return string(raw)
 }
 
+func (j *atlantisJob) planLeft() bool {
+	_, err := os.Stat(filepath.Join(j.Dir, "plan.tfplan"))
+	return err == nil
+}
+
 func wantEmpty(t *testing.T, tmp string) {
 	t.Helper()
 	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
@@ -182,11 +199,11 @@ func wantEmpty(t *testing.T, tmp string) {
 }
 
 func TestAtlantisJobsDoNotShareFiles(t *testing.T) {
-	policy, apply := atlantisSteps(t)
+	steps := atlantisSteps(t)
 	t.Run("apply", func(t *testing.T) {
 		t.Parallel()
 		srv := newAtlantisServer(t, map[string]int{"verify": 2})
-		tmp, jobs := atlantisJobs(t, apply, srv, nil, "eu", "us")
+		tmp, jobs := atlantisJobs(t, steps.apply, srv, nil, "eu", "us")
 		for _, j := range jobs {
 			if err := j.Start(); err != nil {
 				t.Fatal(err)
@@ -215,7 +232,7 @@ func TestAtlantisJobsDoNotShareFiles(t *testing.T) {
 	t.Run("policy", func(t *testing.T) {
 		t.Parallel()
 		srv := newAtlantisServer(t, nil)
-		tmp, jobs := atlantisJobs(t, policy, srv, nil, "eu", "us", "ap", "sa")
+		tmp, jobs := atlantisJobs(t, steps.policy, srv, nil, "eu", "us", "ap", "sa")
 		for _, j := range jobs {
 			if err := j.Start(); err != nil {
 				t.Fatal(err)
@@ -271,7 +288,7 @@ func TestAtlantisExamplesLockOverridesAndConfig(t *testing.T) {
 }
 
 func TestAtlantisApplyEndsWithTheRightExitCode(t *testing.T) {
-	_, apply := atlantisSteps(t)
+	apply := atlantisSteps(t).apply
 	for name, c := range map[string]struct {
 		verify      int
 		allowed     bool
@@ -281,6 +298,7 @@ func TestAtlantisApplyEndsWithTheRightExitCode(t *testing.T) {
 		status      string // of the last event
 		wantSummary string
 	}{
+		"applied":           {200, true, nil, 0, true, "succeeded", ""},
 		"blocked":           {200, false, nil, 2, false, "refused", "no approval"},
 		"server error":      {500, false, nil, 1, false, "", ""},
 		"unreadable plan":   {200, true, []string{"SHOW_EXIT=4"}, 4, false, "", ""},
@@ -323,6 +341,62 @@ func TestAtlantisApplyEndsWithTheRightExitCode(t *testing.T) {
 				t.Errorf("refusal summary %q does not contain %q", summary, c.wantSummary)
 			}
 			wantEmpty(t, tmp)
+			if left := j.planLeft(); left != (c.exit != 0) {
+				t.Errorf("the plan file is still there: %t", left)
+			}
+		})
+	}
+}
+
+// With LUTINE_PUSH_FAIL_OPEN=1 the plan comment, which lutine.tmpl cuts down to the text between the
+// markers, must not look like the one of an uploaded plan.
+func TestAtlantisCommentSaysThatThePlanWasNotUploaded(t *testing.T) {
+	steps := atlantisSteps(t)
+	const link = "<!-- LUTINE_START -->\n[Open the review](%s/r/acme/infra/pull/7)\n<!-- LUTINE_END -->\n"
+	srv := newAtlantisServer(t, nil)
+	down := newAtlantisServer(t, nil)
+	down.Close()
+	_, jobs := atlantisJobs(t, steps.push, srv, nil, "eu")
+	first := jobs[0]
+	step := func(script string, want int, env ...string) string {
+		t.Helper()
+		j := &atlantisJob{Cmd: exec.Command("bash", "-c", script), project: first.project}
+		j.Dir, j.Env, j.Stdout, j.Stderr = first.Dir, append(first.Env[:len(first.Env):len(first.Env)], env...), &j.out, &j.out
+		if err := j.Start(); err != nil {
+			t.Fatal(err)
+		}
+		j.finish(t, want)
+		return j.out.String()
+	}
+	isDown, failOpen := "LUTINE_SERVER_URL="+down.URL, "LUTINE_PUSH_FAIL_OPEN=1"
+
+	step(steps.push, 1, isDown)
+	step(steps.policy, 1, isDown, failOpen) // as the example says
+	step(steps.push, 0, isDown, failOpen)
+	got := step(steps.comment, 0, isDown, failOpen)
+	if !strings.HasPrefix(got, "<!-- LUTINE_START -->\n:warning: **This plan was not uploaded to Lutine.**") ||
+		!strings.Contains(got, "[the review]("+down.URL+"/r/acme/infra/pull/7)") || !strings.HasSuffix(got, "\n<!-- LUTINE_END -->\n") || strings.Count(got, "\n") != 3 {
+		t.Errorf("comment after a failed upload:\n%s", got)
+	}
+	step(steps.push, 0, failOpen)
+	if got, want := step(steps.comment, 0, failOpen), fmt.Sprintf(link, srv.URL); got != want {
+		t.Errorf("comment after planning again:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestAtlantisBreakGlassApply(t *testing.T) {
+	for name, exit := range map[string]int{"applied": 0, "apply fails": 3} {
+		t.Run(name, func(t *testing.T) {
+			srv := newAtlantisServer(t, nil)
+			_, jobs := atlantisJobs(t, atlantisSteps(t).breakGlass, srv, []string{fmt.Sprintf("APPLY_EXIT=%d", exit)}, "eu")
+			j := jobs[0]
+			if err := j.Start(); err != nil {
+				t.Fatal(err)
+			}
+			j.finish(t, exit)
+			if j.applied() == "" || j.planLeft() != (exit != 0) || len(srv.snapshot()) != 0 {
+				t.Errorf("applied %q, plan left %t, %d requests to the server", j.applied(), j.planLeft(), len(srv.snapshot()))
+			}
 		})
 	}
 }
