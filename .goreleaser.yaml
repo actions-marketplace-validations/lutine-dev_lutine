@@ -72,7 +72,7 @@ changelog:
 homebrew_casks:
   - name: lutine
     homepage: "https://github.com/lutine-dev/lutine"
-    description: "Runner-agnostic OpenTofu/Terraform Plan Review & Risk CLI"
+    description: "Terraform and OpenTofu plan review CLI for pull requests"
     license: "Apache-2.0"
     repository:
       owner: lutine-dev
