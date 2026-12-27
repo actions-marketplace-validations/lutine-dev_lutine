@@ -1020,6 +1020,22 @@ func TestHTMLTemplateIsOfflineAndBuildsNoMarkupFromValues(t *testing.T) {
 	}
 }
 
+// Every box with overflow-x: auto must go through scrollBox, or some browsers can't scroll it
+// with the keyboard.
+func TestHTMLTemplateScrollBoxesTakeKeyboardFocus(t *testing.T) {
+	if n := strings.Count(htmlTemplate, "overflow-x: auto"); n != 2 {
+		t.Errorf("review.html has %d scrolling styles, want 2 (pre.diff and .table-scroll); pass new ones to scrollBox", n)
+	}
+	for _, want := range []string{
+		"scrollBox('Diff of ' + d.path, diffBlock(",
+		"scrollBox('Projects', make('div', 'table-scroll'",
+	} {
+		if !strings.Contains(htmlTemplate, want) {
+			t.Errorf("expected review.html to contain %q", want)
+		}
+	}
+}
+
 func TestRenderMarkdownSmallPlanOmitsZeroCompressionAndFlagsDriftAndUnknownRegions(t *testing.T) {
 	b := &bundle.Bundle{
 		SchemaVersion: bundle.SchemaVersion,

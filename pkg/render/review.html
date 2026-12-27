@@ -45,7 +45,7 @@
   .finding { padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; overflow-wrap: anywhere; }
   .finding-btn { background: none; border: none; padding: 0; color: inherit; text-align: left; font: inherit; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; cursor: pointer; }
   .finding-btn:hover, .finding-btn[aria-pressed="true"] { color: var(--accent); text-decoration-color: var(--accent); }
-  .finding-btn:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .finding-btn:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, [data-scroll-label]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .findings h2 { margin: 0 0 8px; }
   .filter-status { width: 100%; font-size: 13px; color: var(--muted); }
   .unknown-val { color: var(--muted); font-style: italic; }
@@ -144,6 +144,25 @@ function fmtBytes(n) {
   return n + ' B';
 }
 
+// Some browsers can only scroll a box with the keyboard while it has focus. A box is a tab
+// stop only while it overflows, and then it needs a name.
+const scrollBoxes = new ResizeObserver(entries => {
+  for (const { target: el } of entries) {
+    if (el.scrollWidth > el.clientWidth) {
+      el.tabIndex = 0;
+      el.setAttribute('role', 'group');
+      el.setAttribute('aria-label', el.dataset.scrollLabel);
+    } else {
+      for (const name of ['tabindex', 'role', 'aria-label']) el.removeAttribute(name);
+    }
+  }
+});
+function scrollBox(label, el) {
+  el.dataset.scrollLabel = label;
+  scrollBoxes.observe(el);
+  return el;
+}
+
 // Consecutive lines of the same kind share one element, which keeps large diffs light.
 function diffBlock(text) {
   const pre = make('pre', 'diff');
@@ -167,7 +186,7 @@ function attrDiff(d, label) {
   const forces = d.forces_replacement ? badge('forces replacement', 'replace') : null;
   if (d.unified_diff) {
     const stats = '(' + d.format + ' +' + (d.added_lines || 0) + '/-' + (d.removed_lines || 0) + ') ';
-    return [make('div', 'attr-title', label, ' ', stats, forces), diffBlock(d.unified_diff)];
+    return [make('div', 'attr-title', label, ' ', stats, forces), scrollBox('Diff of ' + d.path, diffBlock(d.unified_diff))];
   }
   const before = d.before ? make('code', '', d.before) : d.action === 'add' ? '(none)' : '(empty)';
   const after = d.after ? make('code', '', d.after) : d.action === 'remove' ? '(removed)' : '(empty)';
@@ -348,7 +367,7 @@ function projectsTable(projects) {
     make('td', '', p.environment ? p.environment : make('span', 'unknown-val', 'unknown')),
     ...counts.map(([, key]) => make('td', 'num', p[key] || 0))));
   const wrap = make('div', '',
-    make('div', 'table-scroll', make('table', '', make('thead', '', head), make('tbody', '', ...rows))));
+    scrollBox('Projects', make('div', 'table-scroll', make('table', '', make('thead', '', head), make('tbody', '', ...rows)))));
   if (projects.some(p => !p.region || !p.environment)) {
     wrap.append(make('p', 'note',
       'Projects with an unknown region or environment may not match multi-region production rollout rules. Pass ',
