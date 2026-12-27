@@ -4,6 +4,8 @@ Runner-agnostic OpenTofu and Terraform **plan review & risk CLI** *(early beta, 
 
 Lutine turns multi-megabyte Terraform/OpenTofu plans into scrubbed, semantically diffed, cross-project deduplicated pull-request reviews — working alongside **Atlantis, GitHub Actions, Spacelift, Stategraph, or HCP Terraform** with zero runner migration.
 
+**[Open an interactive sample review](https://lutine.dev/sample-review.html)** · **[Local Quick Start](#quick-start)** · **[GitHub Action](#github-action-inputs)** · **[Atlantis (Zero Fork)](examples/atlantis/README.md)** · **[Self-Hosted Review Server](https://lutine.dev/server/)**
+
 The name comes from the Lutine bell at Lloyd's of London, rung in the underwriting room when news arrived of an overdue ship.
 
 ## Example
@@ -100,7 +102,7 @@ Plan: 0 to add, 3 to change, 0 to destroy.
 > |---:|---:|---:|---:|---:|---:|---:|
 > | 3 / 3 | +0 | ~9 | ±0 | -0 | 3 | 6 |
 >
-> Plan hash: `02b0d4b454e8` · Compressed 32.2 KB → 6.0 KB (81% smaller)
+> Plan hash: `02b0d4b454e8`
 >
 > #### Risk Findings
 > - 🟠 **`multi-region-prod-change`**: Modifies `aws_iam_policy` across 3 production regions simultaneously (`ap-southeast-1`, `eu-west-1`, `us-east-1`)

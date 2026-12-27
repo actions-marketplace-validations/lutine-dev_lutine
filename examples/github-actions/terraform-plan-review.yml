@@ -36,9 +36,9 @@ permissions: {}
 
 env:
   # Update the version and both checksums together, from checksums.txt in the release.
-  LUTINE_VERSION: "0.1.8"
-  LUTINE_SHA256_AMD64: 47ed29d4bfe1b37a773892094a21d567bb2c46bc909167c06f114aedd3bd7b7b
-  LUTINE_SHA256_ARM64: bb0d4fab9b874db04110fba36e1a43aa38fb6cf6638310642901b04a589d421c
+  LUTINE_VERSION: "0.1.9"
+  LUTINE_SHA256_AMD64: d2da14ffe31d5ff891a3f380ee987010ab24f77976f7021b9d765d38a88ea073
+  LUTINE_SHA256_ARM64: b1eeefd3387efcaf5abc52106fabd2f83016e7bc909e33413017db351349f0a2
 
 jobs:
   plan:
@@ -98,7 +98,15 @@ jobs:
         run: |
           set -euo pipefail
           tofu init -input=false
-          tofu plan -input=false -no-color -out=plan.tfplan
+          # Suppress human plan stdout on success so unmarked secrets in embedded blobs are not
+          # written to workflow logs before `lutine scrub` runs. On failure, emit only the error.
+          if ! tofu plan -input=false -no-color -out=plan.tfplan >"${RUNNER_TEMP}/plan.log" 2>&1; then
+            echo "tofu plan failed for ${PROJECT} (see last 40 lines):" >&2
+            tail -n 40 "${RUNNER_TEMP}/plan.log" >&2
+            rm -f "${RUNNER_TEMP}/plan.log" plan.tfplan
+            exit 1
+          fi
+          rm -f "${RUNNER_TEMP}/plan.log"
           # Pipe raw plan JSON directly into `lutine scrub` so raw state/secrets never hit an artifact.
           # Add `--paranoid` to replace all remaining scalar leaf values with type/length placeholders.
           tofu show -json plan.tfplan \
@@ -117,19 +125,59 @@ jobs:
   review:
     name: Lutine Unified Review
     needs: plan
-    if: ${{ always() && needs.plan.result == 'success' }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write # upsert the sticky comment
       # id-token: write # uncomment only together with push-oidc below
     steps:
+      - name: Mark previous review stale when a matrix plan failed
+        if: ${{ needs.plan.result != 'success' && github.event_name == 'pull_request' }}
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const marker = '<!-- LUTINE_COMMENT_KEY:infra-multi-region -->';
+            const body = [
+              marker,
+              '### ⚠️ Plan Review Incomplete — matrix plan failed',
+              '',
+              `One or more matrix plan jobs finished with status \`${process.env.PLAN_RESULT}\` for commit \`${context.sha.slice(0, 7)}\`.`,
+              'Any earlier review on this pull request is now **stale**; fix the failing plan job and re-run before approving or applying.',
+            ].join('\n');
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+            core.setFailed(`Matrix plan job did not succeed (${process.env.PLAN_RESULT}).`);
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+
       - name: Checkout repository
+        if: ${{ needs.plan.result == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Download scrubbed regional plan artifacts
+        if: ${{ needs.plan.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lutine-scrubbed-*
@@ -137,8 +185,9 @@ jobs:
           merge-multiple: true
 
       - name: Generate unified plan review & upsert sticky PR comment
+        if: ${{ needs.plan.result == 'success' }}
         id: lutine
-        uses: lutine-dev/lutine@f63594e2a7d6b5e63f0857e3e16382129595fc18 # v0.1.8
+        uses: lutine-dev/lutine@697ff003fde6aed2c929148996b3bcc26a0a413f # v0.1.9
         with:
           plans: "scrubbed-plans/*.scrubbed.json"
           # Protect .lutine.yaml via CODEOWNERS or load it from the base branch in untrusted PR workflows.
@@ -149,14 +198,15 @@ jobs:
           html-out: "artifacts/plan-review.html"
           json-out: "artifacts/bundle.v1.json"
           fail-on: "critical"
-          # Optional Phase 2 review server push (using GitHub Actions OIDC). The action does not post its
-          # comment if the server posts one (see `github-comment` in action.yml). A comment it posted earlier
-          # stays on the pull request.
+          # Optional review server push (using GitHub Actions OIDC). Set github-comment: "false"
+          # so only the review server posts PR comments (avoiding fallback or duplicate comments
+          # if the server's GitHub check times out).
           # push-url: "https://lutine.internal.example.com"
           # push-oidc: "true"
+          # github-comment: "false"
 
       - name: Upload interactive HTML review and scrubbed bundle
-        if: always()
+        if: ${{ always() && needs.plan.result == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lutine-review
@@ -166,7 +216,7 @@ jobs:
           retention-days: 7
 
       - name: Print review metadata
-        if: always()
+        if: ${{ always() && needs.plan.result == 'success' }}
         env:
           MAX_RISK: ${{ steps.lutine.outputs.max-risk }}
           PLAN_HASH: ${{ steps.lutine.outputs.plan-hash }}

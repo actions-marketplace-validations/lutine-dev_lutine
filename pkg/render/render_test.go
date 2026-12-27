@@ -75,7 +75,6 @@ func TestRenderMarkdownBasicAndMarkers(t *testing.T) {
 		"| Projects Changed | Add | Change | Replace | Destroy | Sensitive Changes | Redactions |",
 		"| 2 / 3 | +4 | ~2 | ±1 | -1 | 1 | 2 |",
 		"Plan hash: `0123456789ab`",
-		"90% smaller",
 		"[Open full interactive diff](https://review.example.com/pr/42)",
 		"`DESTROY_STATEFUL`",
 		"<details open>",
@@ -1047,13 +1046,71 @@ func TestRenderMarkdownSmallPlanOmitsZeroCompressionAndFlagsDriftAndUnknownRegio
 	}
 	md := RenderMarkdown(b, MarkdownOptions{})
 	if strings.Contains(md, "0% smaller") || strings.Contains(md, "Compressed ") {
-		t.Errorf("should omit meaningless compression stats when compact >= raw:\n%s", md)
+		t.Errorf("should omit size compression stats from comments:\n%s", md)
 	}
 	if !strings.Contains(md, "Detected drift reaches `CRITICAL` risk") {
 		t.Errorf("expected explicit high/critical drift distinction when proposed changes are empty:\n%s", md)
 	}
 	if !strings.Contains(md, "Region unknown for 2/2 project(s)") {
 		t.Errorf("expected unknown region note for multi-project plan without regions:\n%s", md)
+	}
+}
+
+func TestRenderMarkdownAutoOpensRoutineEditAndCriticalRollout(t *testing.T) {
+	// Single routine tag edit should open directly without clicking a disclosure.
+	routine := &bundle.Bundle{
+		Summary: bundle.Summary{ProjectsTotal: 1, ProjectsChanged: 1, Change: 1, MaxRisk: risk.Low, RawBytes: 10000, CompactBytes: 1000},
+		DiffGroups: []bundle.DiffGroup{{
+			ResourceType: "aws_instance",
+			Action:       "update",
+			Risk:         risk.Low,
+			AttrDiffs: []semantic.AttrDiff{{
+				Path:   "tags.owner",
+				Action: "update",
+				Format: "scalar",
+				Before: "platform",
+				After:  "payments",
+			}},
+			Members: []bundle.Member{{Project: "staging", Address: "aws_instance.web"}},
+		}},
+	}
+	md := RenderMarkdown(routine, MarkdownOptions{})
+	if !strings.Contains(md, "<details open>") {
+		t.Errorf("expected single short routine edit to auto-open:\n%s", md)
+	}
+	if strings.Contains(md, "Compressed ") {
+		t.Errorf("expected comments to omit compression stats even when smaller:\n%s", md)
+	}
+
+	// Medium-risk group tied to a critical PR-level finding should also auto-open.
+	rollout := &bundle.Bundle{
+		Summary: bundle.Summary{ProjectsTotal: 2, ProjectsChanged: 2, Change: 2, MaxRisk: risk.Critical},
+		RiskFindings: []bundle.RiskFinding{{
+			RuleID:   "multi-region-prod-change",
+			Severity: risk.Critical,
+			Message:  "Modifies nomad_job across 2 production regions",
+			Targets:  []string{"prod-eu-west-1:nomad_job.api"},
+		}},
+		DiffGroups: []bundle.DiffGroup{
+			{
+				ResourceType: "nomad_job",
+				Action:       "update",
+				Risk:         risk.Medium,
+				AttrDiffs:    []semantic.AttrDiff{{Path: "jobspec", Action: "update", Format: "hcl", UnifiedDiff: "-v1\n+v2\n"}},
+				Members:      []bundle.Member{{Project: "prod-eu-west-1", Address: "nomad_job.api"}},
+			},
+			{
+				ResourceType: "null_resource",
+				Action:       "update",
+				Risk:         risk.Low,
+				AttrDiffs:    []semantic.AttrDiff{{Path: "triggers.a", Action: "update", Format: "scalar", Before: "1", After: "2"}},
+				Members:      []bundle.Member{{Project: "prod-eu-west-1", Address: "null_resource.noop"}},
+			},
+		},
+	}
+	md2 := RenderMarkdown(rollout, MarkdownOptions{})
+	if !strings.Contains(md2, "<details open>\n<summary>🟡 <b>1. <code>nomad_job</code>") {
+		t.Errorf("expected nomad_job group referenced by critical finding to auto-open:\n%s", md2)
 	}
 }
 
