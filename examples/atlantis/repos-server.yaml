@@ -1,35 +1,17 @@
-# Atlantis server-side repository configuration (`--repo-config=/etc/atlantis/repos.yaml`)
-# Multi-project aggregation with Lutine Server: each Atlantis project scrubs its plan locally
-# and uploads a scrubbed-plan.v1 artifact via `lutine push --aggregate`. The review server
-# debounces parallel Atlantis plan bursts, deduplicates diffs across sibling projects/regions,
-# flags commit skew and OpenTofu/Terraform version mismatches, and posts ONE sticky PR comment
-# and Check Run per pull request.
+# Each project uploads a scrubbed plan. Lutine Server combines them into one PR review.
+# Install lutine.tmpl so successful Atlantis comments link to it (README step 3).
 #
-# Atlantis still posts its own comment with the apply commands. Install `lutine.tmpl` (step 3 of the
-# README), so that the last plan step below replaces the raw plan in that comment with a link.
+# Set LUTINE_SERVER_URL and a repository-scoped LUTINE_TOKEN on the container.
+# Set LUTINE_PLAN_DIGEST_KEY (at least 16 bytes) if the server requires plan digests.
+# PR code can read these secrets. Only run plans from trusted authors.
 #
-# Required environment variables on the Atlantis container:
-#   LUTINE_SERVER_URL      e.g. https://lutine.internal.example.com (or an in-cluster Service URL)
-#   LUTINE_TOKEN           repository-scoped ingest token (`lutine-server token create --repo owner/name`)
-#   LUTINE_PLAN_DIGEST_KEY >=16-byte secret key for keyed HMAC-SHA256 plan_digest binding across
-#                          push, report-policy, verify, and report-apply (required when the server
-#                          enforces `lutine-server settings set --scope owner/name --require-digest=true`)
-# Optional:
-#   LUTINE_PUBLIC_URL          browser-reachable base URL for PR links when LUTINE_SERVER_URL is cluster-internal
-#   LUTINE_ALLOW_INSECURE_HTTP set to 1 only if LUTINE_SERVER_URL uses plain http:// inside a private cluster
-#   LUTINE_PUSH_FAIL_OPEN      set to 1 to warn in the plan comment instead of failing `plan` when the upload fails.
-#                              The optional Conftest step below still fails `plan` while the server is down.
-#
-# Runner trust boundary: `LUTINE_TOKEN` and `LUTINE_PLAN_DIGEST_KEY` sit in the Atlantis process
-# environment where PR-controlled Terraform/OpenTofu code runs during `plan`. `lutine verify` catches
-# stale, replaced, and unapproved plans from authors acting in good faith; it does not stop a hostile
-# author who can execute arbitrary code inside the Atlantis pod.
+# For an internal server, set LUTINE_PUBLIC_URL to the browser-facing HTTPS URL.
+# Use LUTINE_ALLOW_INSECURE_HTTP=1 only for plain HTTP inside a private cluster.
 
 repos:
   - id: /.*/
     workflow: lutine-server
-    # Keep `workflow` and `apply_requirements` locked so PR branches cannot commit an `atlantis.yaml`
-    # that switches workflows or bypasses `lutine verify`, Conftest, or `lutine report-apply`.
+    # Prevent PRs from bypassing verification, policy checks or apply reporting.
     allowed_overrides: []
     apply_requirements:
       - approved
@@ -41,11 +23,9 @@ workflows:
       steps:
         - init
         - plan
-        # Convert the binary plan file to JSON in memory, scrub locally inside the Atlantis pod,
-        # and upload only the scrubbed-plan.v1 artifact to Lutine Server.
-        # Replace `tofu` with `terraform` unless Atlantis plans with OpenTofu (`--tf-distribution=opentofu`).
-        # By default, an unreachable Lutine Server fails `plan`. With LUTINE_PUSH_FAIL_OPEN=1, `plan`
-        # finishes and the last plan step puts a warning in the comment (`apply` stays fail-closed).
+        # Use terraform instead of tofu throughout if Atlantis runs Terraform.
+        # LUTINE_PUSH_FAIL_OPEN=1 lets plan continue on upload failure.
+        # Conftest reporting and apply still require the server.
         - run: |
             set -euo pipefail
             project="${PROJECT_NAME:-${REPO_REL_DIR}/${WORKSPACE}}"
@@ -104,12 +84,8 @@ workflows:
             printf '%s\n' '<!-- LUTINE_START -->' "${message}" '<!-- LUTINE_END -->'
     apply:
       steps:
-        # Pre-apply integrity check: verifies the exact saved plan matches the approved
-        # changes_hash / keyed plan_digest, running OpenTofu version, passing policy receipts,
-        # and hard-blocks when another unmerged PR holds confirmed live changes on this project.
-        # Exit 2 = explicit server refusal (recorded as `refused` with the refusal reason).
-        # Any other non-zero exit (e.g. exit 1 server/transport outage) stops apply fail-closed
-        # without recording a misleading `refused` ledger entry.
+        # Check approval, plan identity, CLI version, policies and competing applies.
+        # Any error stops apply. Only exit 2 records an explicit server refusal.
         - run: |
             set -euo pipefail
             # Projects run in parallel, so this job gets a directory that no other job can read.
@@ -173,15 +149,15 @@ workflows:
             # `atlantis apply` for the whole pull request stops at this project.
             rm -f "$PLANFILE"
 
-# Emergency break-glass workflow, for an urgent fix while Lutine Server is down. Only a platform operator
-# with access to this server-side file may use it; never let PR branches select it via `allowed_overrides`.
-#   1. A second reviewer checks the plan and confirms that no competing PR holds live unmerged changes.
-#   2. Uncomment the workflow, set `workflow: lutine-break-glass` for the repo above, and restart Atlantis,
-#      which reads this file only at startup. Plans that are already saved in its data directory still apply.
-#   3. When the server is back, switch the repo to `workflow: lutine-server` and restart Atlantis again.
-#   4. Report each break-glass apply from the Atlantis container. Lutine did not see them, and until they are
-#      reported it does not block other PRs from undoing them. Use `failed_partial` if an apply stopped halfway:
-#        lutine report-apply --repo owner/name --pr 123 --project <name in the review> --commit <head SHA> \
+# Emergency applies during a server outage are for platform operators only.
+# Never let a PR select this workflow.
+#   1. Have a second reviewer check the plan and rule out competing unmerged changes.
+#   2. Uncomment the workflow, set `workflow: lutine-break-glass` and restart Atlantis.
+#      Saved plans survive the restart.
+#   3. After recovery, restore `workflow: lutine-server` and restart Atlantis.
+#   4. Report every emergency apply so Lutine can flag conflicts. Use failed_partial
+#      if the apply stopped halfway. For a successful apply, run this in the container.
+#        lutine report-apply --repo owner/name --pr 123 --project <project> --commit <head SHA> \
 #          --actor <who applied> --runner atlantis --status succeeded --summary "Break-glass apply, INC-123"
 #   lutine-break-glass:
 #     plan:

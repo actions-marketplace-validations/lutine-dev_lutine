@@ -1,15 +1,9 @@
-# .lutine.yaml — Project-specific environment, region, risk, and CLI defaults
-# Auto-discovered from the current working directory, or passed via `--config <path>`.
-# Security note: protect this file with CODEOWNERS or load it from the base branch in CI
-# so pull requests cannot weaken risk overrides or defaults.fail_on. Unknown keys fail closed.
+# Lutine reads .lutine.yaml in the working directory unless you pass --config.
+# In CI, load a trusted copy from the base branch. Unknown keys fail validation.
 
-# Map project/workspace names to canonical environment names.
-# Entries in `match` are checked in order:
-#   - Plain tokens (e.g. `prod`, `preprod`, `pre-prod`) match whole case-insensitive
-#     name tokens separated by `-`, `_`, `/`, `.`, or string boundaries.
-#   - Entries containing Go regex metacharacters (e.g. `^prd-.*`) are evaluated as Go regexes.
-# Set `production: true` on any environment that should trigger production multi-region rules
-# (defaults to true only when `name` is `production`).
+# Lutine checks match entries in order. Plain tokens ignore case and match
+# whole parts of a name separated by -, _, / or a dot. Patterns use Go regexes.
+# Set production to true for other names that should trigger rollout checks.
 environments:
   - name: staging
     match:
@@ -52,34 +46,30 @@ regions:
       region: us-east-1
       environment: production
 
-# Deterministic risk rule extensions and per-resource overrides.
+# The lists below match parts of resource type names and extend the built-in rules.
 risk:
-  # Additional resource type substrings treated as stateful (critical on delete/replace).
-  # Common databases, buckets, disks and encryption keys are built in. v0.1.2 and older do not have
-  # aws_dynamodb_table and google_bigtable_instance built in, so keep them here for those versions.
+  # Deleting or replacing a stateful resource is critical.
   stateful_resources:
     - aws_dynamodb_table
     - aws_elasticache_replication_group
     - google_bigtable_instance
     - cockroach_cluster
 
-  # Additional resource type substrings treated as security/access boundaries (high on change).
+  # Changes to access controls are high risk.
   security_resources:
     - cloudflare_access_policy
     - okta_app_group_assignment
     - aws_wafv2_web_acl
 
-  # Additional resource type substrings treated as workloads (medium on in-place update;
-  # critical when modified simultaneously across multiple production regions).
+  # Updating a workload in place is medium risk. Changing it across multiple
+  # production regions at once is critical.
   workload_resources:
     - aws_eks_node_group
     - google_container_node_pool
 
-  # Explicit per-resource risk overrides evaluated for matching resource types and actions.
-  # Omit `actions` (or leave empty) to match all actions (create, update, delete, replace, forget).
-  # They also decide the PR-level findings about single resources: one rated below critical is left
-  # out of `stateful-destructive-change`, and one below high out of `security-boundary-change`.
-  # `multi-region-prod-change` is about how many regions change at once, so overrides don't affect it.
+  # Omit actions to match every action. Ratings below critical suppress
+  # stateful-destructive-change. Ratings below high suppress security-boundary-change.
+  # Overrides never suppress multi-region-prod-change.
   overrides:
     - resource_type: aws_route53_record
       actions: [delete, replace]
