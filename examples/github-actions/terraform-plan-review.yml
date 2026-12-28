@@ -1,24 +1,7 @@
-# Multi-region OpenTofu/Terraform plan matrix + scrubbed-intermediate fan-in review.
-#
-# Security boundary:
-#   NEVER upload raw `tofu show -json` / `terraform show -json` output as a GitHub
-#   Actions artifact — raw plan JSON contains prior_state, variables, and sensitive
-#   values, and any signed-in repository reader can download workflow artifacts.
-#
-#   Instead, each matrix worker pipes `tofu show -json` directly into `lutine scrub`
-#   in memory and uploads ONLY the resulting `scrubbed-plan.v1` intermediate artifact
-#   (add `--paranoid` if zero raw non-sensitive values may leave the worker).
-#   Alternatively, if you do not need parallel matrix runners, run planning and
-#   `lutine render` on the same runner with no intermediate artifact upload at all.
-#
-# Supply chain:
-#   Every action is pinned to a commit SHA, because tags can be moved. Dependabot and
-#   Renovate update the SHA and the version comment together.
-#
-# Why fan-in? Combining scrubbed regional artifacts once in the review job enables:
-#   1. Cross-region diff deduplication (N identical regional changes -> 1 DiffGroup)
-#   2. Multi-region production blast-radius detection (`multi-region-prod-change`)
-#   3. A single sticky PR comment (no comment spam across matrix jobs)
+# Each worker scrubs one plan. The review job groups repeated changes across
+# regions, checks for simultaneous production rollouts and updates one PR comment.
+# Never upload saved plans or raw plan JSON. Repository readers can download artifacts.
+# Keep actions pinned to commit SHAs.
 
 name: Terraform Plan Review
 
@@ -98,8 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           tofu init -input=false
-          # Suppress human plan stdout on success so unmarked secrets in embedded blobs are not
-          # written to workflow logs before `lutine scrub` runs. On failure, emit only the error.
+          # Hide successful plan output. The last 40 lines on failure may contain secrets.
           if ! tofu plan -input=false -no-color -out=plan.tfplan >"${RUNNER_TEMP}/plan.log" 2>&1; then
             echo "tofu plan failed for ${PROJECT} (see last 40 lines):" >&2
             tail -n 40 "${RUNNER_TEMP}/plan.log" >&2
@@ -107,8 +89,7 @@ jobs:
             exit 1
           fi
           rm -f "${RUNNER_TEMP}/plan.log"
-          # Pipe raw plan JSON directly into `lutine scrub` so raw state/secrets never hit an artifact.
-          # Add `--paranoid` to replace all remaining scalar leaf values with type/length placeholders.
+          # Add --paranoid to hide remaining scalar values before upload.
           tofu show -json plan.tfplan \
             | lutine scrub \
                 --project "${PROJECT}" \
@@ -198,9 +179,7 @@ jobs:
           html-out: "artifacts/plan-review.html"
           json-out: "artifacts/bundle.v1.json"
           fail-on: "critical"
-          # Optional review server push (using GitHub Actions OIDC). Set github-comment: "false"
-          # so only the review server posts PR comments (avoiding fallback or duplicate comments
-          # if the server's GitHub check times out).
+          # For server-only comments, enable OIDC above and disable CLI comments here.
           # push-url: "https://lutine.internal.example.com"
           # push-oidc: "true"
           # github-comment: "false"

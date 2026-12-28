@@ -1,36 +1,32 @@
-# Zero-Fork Atlantis Integration
+# Review plans in Atlantis
 
-`lutine` works alongside your existing Atlantis deployment with **zero fork** and **zero runner migration**. Atlantis continues to own locking, credentials, `init`/`plan`, and `apply`, while `lutine` runs locally inside the Atlantis pod to scrub secrets, semantically diff embedded JSON/HCL/YAML blobs, score risk, and emit a compact Markdown review block.
+Atlantis runs `plan` and `apply` and keeps its locks and credentials.
+Lutine reads each saved plan inside the Atlantis container.
 
-Atlantis runs the workflow once per project, so standalone `lutine render` reviews one project at a time. To aggregate all projects of a pull request into **one** deduplicated review (cross-project/multi-region grouping, `multi-region-prod-change`, commit-skew & CLI version mismatch warnings, and one GitHub comment + Check Run), use the Lutine Server workflow in [repos-server.yaml](repos-server.yaml) below. For CI fan-in without a server, see the [GitHub Actions example](../github-actions/terraform-plan-review.yml).
+- Use [repos.yaml](repos.yaml) for one review per project.
+- Use [repos-server.yaml](repos-server.yaml) for [one review across projects](#5-multi-project-pr-aggregation-with-lutine-server).
+  Only the combined review can flag simultaneous changes across regions.
 
-## 1. Bundle `lutine` into your Atlantis Image
+## 1. Build the Atlantis image
 
-Add these `COPY` lines to your custom Atlantis `Dockerfile`, with [lutine.tmpl](lutine.tmpl) and your `.lutine.yaml` next to it:
+Put [lutine.tmpl](lutine.tmpl) and a trusted copy of
+[.lutine.yaml](../.lutine.yaml) beside this Dockerfile. Pin the images by
+digest because they handle raw plans.
 
 ```dockerfile
 FROM ghcr.io/runatlantis/atlantis:v0.50.0@sha256:83570c831dd301871704b02375a20914a2d14cdb3192ea66170877e4aad05832
-
-# Atlantis images since v0.49.0 contain no OpenTofu or Terraform, and the workflow steps call `tofu`
 COPY --from=ghcr.io/opentofu/opentofu:1.13.13-minimal@sha256:2cacb6e552b6f985af5bd6f8b47f7ac23c4454c04c1d738f87f2477b7d9ee7dd /usr/local/bin/tofu /usr/local/bin/tofu
-
-# Copy the static lutine binary into PATH
 COPY --from=ghcr.io/lutine-dev/lutine:0.1.12@sha256:e57ada4c484637bd355bd027a220b5026666c10f588112e53e9358d0cd73e6b3 /lutine /usr/local/bin/lutine
-
-# Show the review instead of the raw plan in PR comments (step 3)
 COPY lutine.tmpl /etc/atlantis/templates/lutine.tmpl
-
-# Mount a trusted config outside PR checkouts (used by repos.yaml `--config /etc/atlantis/.lutine.yaml`)
 COPY .lutine.yaml /etc/atlantis/.lutine.yaml
 ```
 
-Keep `lutine` pinned by digest, since this image sees raw plan JSON. For another version, `docker buildx imagetools inspect ghcr.io/lutine-dev/lutine:<version>` prints the digest.
+For Terraform, install `terraform` in place of `tofu`, update the workflow
+commands and omit `--tf-distribution=opentofu` below.
 
-Alternatively, install a release binary from GitHub Releases into `/usr/local/bin/lutine`.
+## 2. Configure Atlantis
 
-## 2. Configure the Server-Side `repos.yaml`
-
-Mount [repos.yaml](repos.yaml) into your Atlantis container (e.g. `/etc/atlantis/repos.yaml`) and start Atlantis with:
+Mount [repos.yaml](repos.yaml) at `/etc/atlantis/repos.yaml` and start Atlantis.
 
 ```bash
 atlantis server \
@@ -39,28 +35,32 @@ atlantis server \
   --markdown-template-overrides-dir=/etc/atlantis/templates
 ```
 
-The workflow runs `tofu show -json "$PLANFILE"` immediately after `plan` and pipes it into `lutine render --atlantis-markers`, so the plan JSON never leaves the pod. Use the binary that Atlantis plans with. For Terraform, copy `terraform` into the image instead of `tofu`, leave out `--tf-distribution=opentofu`, and change the step to `terraform show`.
+Keep `allowed_overrides: []` and the config outside the PR checkout.
+This prevents a pull request from switching workflows or relaxing the rules.
 
-## 3. Show Only the Review in Plan Comments
+## 3. Show only the review in plan comments
 
-By default, Atlantis posts the raw plan and the review together in one code block. [lutine.tmpl](lutine.tmpl) overrides the two templates behind successful plan comments, `planSuccessUnwrapped` and `planSuccessWrapped`. They then show the text between `<!-- LUTINE_START -->` and `<!-- LUTINE_END -->`, followed by the usual `apply` and `plan` commands.
+Keep Lutine last in the plan steps. The [template](lutine.tmpl) shows the
+block between `LUTINE_START` and `LUTINE_END` and keeps the usual Atlantis
+commands. Without the final block, Atlantis falls back to its normal output.
 
-1. Copy `lutine.tmpl` into a directory that the `atlantis` user can read. The `Dockerfile` above uses `/etc/atlantis/templates`. The file name must end in `.tmpl`.
-2. Pass that directory in [`--markdown-template-overrides-dir`](https://www.runatlantis.io/docs/server-configuration.html#markdown-template-overrides-dir) or `ATLANTIS_MARKDOWN_TEMPLATE_OVERRIDES_DIR`. Atlantis has no setting for templates in `repos.yaml`.
-3. Restart Atlantis, which reads templates only at startup, and comment `atlantis plan` on a test pull request. Atlantis does not report a missing directory or a broken template. If the comment still shows the raw plan, check the path first.
+**Test with fake data first.** Restart Atlantis and comment `atlantis plan`
+on a test PR. If the raw plan appears, check the template directory,
+`.tmpl` extension and read permissions. Atlantis loads templates at startup
+and can silently ignore an invalid override.
 
-Keep `lutine` as the last plan step. If the output does not end with a review, for example in a workflow without `lutine`, the comment is the normal Atlantis one.
+### What still shows raw plan text
 
-### What Still Shows Raw Plan Text
+| Where | What reviewers can see |
+| --- | --- |
+| Successful plan comment with the template | Review or server link, plus any Atlantis plan summary |
+| Failed plan comment | All step output, including the raw plan if Lutine fails or the risk threshold trips |
+| Atlantis job page | Live plan output |
+| Apply and policy comments | Normal Atlantis output |
 
-Terraform and OpenTofu hide values marked as sensitive in this text. Secrets in other fields, which `lutine` masks in its review, are readable.
-
-- **Successful plan comment:** none. Atlantis can add its own `Plan: 1 to add, ...` line and its note about changes made outside of Terraform.
-- **Failed plan comment:** all of it. If a step fails, Atlantis posts the output of every step. That includes `lutine` exiting with an error and its risk gate firing (`--fail-on`, or `defaults.fail_on` in `.lutine.yaml`).
-- **Atlantis job page:** all of it, as the live output of the `plan` step.
-- **Apply and policy check comments:** not changed by this template.
-
-To keep the plan out of failed plan comments as well, replace the `plan` step in `repos.yaml` with a command whose output is hidden:
+The [example config](../.lutine.yaml) sets `fail_on: critical`. To hide
+plan output from failed comments on Atlantis v0.50.0, replace `- plan` with
+this step.
 
 ```yaml
 - run:
@@ -68,39 +68,39 @@ To keep the plan out of failed plan comments as well, replace the `plan` step in
     output: hide
 ```
 
-This gives up what the built-in step does: selecting the workspace, passing on arguments from `atlantis plan -- ...`, loading `env/<workspace>.tfvars`, and the plan totals and "no changes" detection that Atlantis reads from the output. If the plan command itself fails, the comment shows only the exit status, the command and the directory (Atlantis v0.50.0). Its output is on the Atlantis job page. Older Atlantis versions may still post it.
+The job page still shows the output. This bypasses built-in workspace
+selection, extra plan arguments, `env/<workspace>.tfvars` loading, plan
+totals and no-change detection. Older versions may still post failures.
 
-## 4. Custom Risk Rules & Config Trust Boundary
+## 4. Test locally
 
-[repos.yaml](repos.yaml) passes `--config /etc/atlantis/.lutine.yaml` (outside the PR checkout) and keeps `allowed_overrides: []` locked. Mount [examples/.lutine.yaml](../.lutine.yaml) (or your customized copy) at `/etc/atlantis/.lutine.yaml`. Without an external `--config`, `lutine` looks in the project directory inside the PR checkout, where a pull request could commit its own `.lutine.yaml` to weaken risk scoring.
-
-## 5. Multi-Project PR Aggregation with Lutine Server
-
-When a PR changes 10–50 Atlantis projects at once, standalone Atlantis comments still post per project. Use [repos-server.yaml](repos-server.yaml) instead to aggregate sibling projects into one PR review:
-
-1. Create a repository-scoped ingest token on your Lutine server (`lutine-server token create --repo owner/name --name atlantis`) and set `LUTINE_SERVER_URL` and `LUTINE_TOKEN` in the Atlantis pod environment.
-   - If `LUTINE_SERVER_URL` is an in-cluster Kubernetes Service URL (such as `http://lutine-lutine-server.lutine.svc.cluster.local:8080`), also set `LUTINE_PUBLIC_URL` to the browser-reachable HTTPS URL for PR links and set `LUTINE_ALLOW_INSECURE_HTTP=1` for the in-cluster plain-HTTP hop.
-2. Optionally set `LUTINE_PLAN_DIGEST_KEY` (at least 16 bytes) so each uploaded `scrubbed-plan.v1` artifact carries a keyed `hmac-sha256:` plan digest.
-3. Mount [repos-server.yaml](repos-server.yaml) as `--repo-config=/etc/atlantis/repos.yaml`. Keep `allowed_overrides: []` locked so PR branches cannot commit an `atlantis.yaml` that switches workflows or clears `apply_requirements`.
-4. Install `lutine.tmpl` as in [step 3](#3-show-only-the-review-in-plan-comments). Atlantis still posts its own comment with the apply commands, and the last plan step of the workflow puts a link to the review there in place of each plan. Without the template or that step, the comment contains the raw plan. [What still shows raw plan text](#what-still-shows-raw-plan-text) applies here too.
-5. **Server-down and break-glass behavior:** By default, an unreachable Lutine Server fails both `plan` and `apply`.
-   - With `LUTINE_PUSH_FAIL_OPEN=1`, `plan` finishes, and its comment says that the plan was not uploaded. Plan again when the server is back.
-   - `apply` always stops: `lutine verify` exits `1` without recording a fake `refused` event. Explicit server refusals exit `2` and record `refused` with the reason.
-   - For urgent outages, a platform operator can temporarily switch a repository to the commented `lutine-break-glass` workflow in the server-side `repos.yaml`, after a second reviewer checks the plan. Atlantis reads that file only at startup, so restart it after each switch.
-   - Afterwards, report each break-glass apply with `lutine report-apply --status succeeded` (or `failed_partial`). Lutine did not see it, and until then it does not block other pull requests from undoing it. The full steps are at the end of [repos-server.yaml](repos-server.yaml).
-6. **Runner trust boundary:** Because `LUTINE_TOKEN` and `LUTINE_PLAN_DIGEST_KEY` are present in the Atlantis process environment where PR-controlled Terraform/OpenTofu code executes during `plan`, `lutine verify` guards against stale, replaced, and unapproved plans from authors acting in good faith—not against a hostile author executing arbitrary code on the runner.
-
-Each Atlantis project scrubs its own plan locally inside the pod and calls `lutine push --aggregate --project "${PROJECT_NAME:-${REPO_REL_DIR}/${WORKSPACE}}"`. The server stores each project row immediately, debounces parallel plan bursts, merges all sibling projects into one deduplicated review, flags commit-SHA skew (after targeted re-plans) and OpenTofu/Terraform version mismatches, and posts a single GitHub comment and Check Run.
-
-## 6. Test Locally
-
-Verify the exact Atlantis-marked output on sample plans before rolling out:
+From the Lutine repo root, check that the review ends with `LUTINE_END`.
 
 ```bash
-cat testdata/prod-eu-west-1.json | lutine render \
-  --project prod-eu-west-1 \
-  --repo acme/infra \
-  --pr 42 \
-  --runner atlantis \
-  --atlantis-markers
+lutine render --project prod-eu-west-1 --runner atlantis \
+  --atlantis-markers testdata/prod-eu-west-1.json
 ```
+
+## 5. Multi-project PR aggregation with Lutine Server
+
+Use [repos-server.yaml](repos-server.yaml) in step 2 and keep the template.
+Each project runs `lutine push --aggregate`. Atlantis links to the combined
+review, which flags different commits or CLI versions across projects.
+
+1. Create a repository token with `lutine-server token create --repo owner/name --name atlantis`.
+2. Set `LUTINE_SERVER_URL` and `LUTINE_TOKEN` in the container. For an internal
+   address, set `LUTINE_PUBLIC_URL` to the public HTTPS address for review links.
+3. Set `LUTINE_PLAN_DIGEST_KEY` if you [require an exact plan match](../../docs/security-model.md#plan-identity).
+
+Use trusted runners and authors. Code from a PR can access the container's
+secrets. `lutine verify` cannot protect a compromised runner.
+
+### If the server is down
+
+By default, plan and apply both stop. `LUTINE_PUSH_FAIL_OPEN=1` allows a
+failed upload with a warning. Apply still stops. Plan again after recovery.
+
+For an emergency apply, follow the operator instructions at the end of
+[repos-server.yaml](repos-server.yaml). Have a second reviewer check for
+conflicts. Report every emergency apply after recovery so Lutine can flag
+competing changes.
