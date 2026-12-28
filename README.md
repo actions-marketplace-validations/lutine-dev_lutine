@@ -5,19 +5,38 @@ The CLI groups repeated changes, flags risks and masks sensitive values locally.
 
 **[Open a sample review](https://lutine.dev/sample-review.html)** · [Quick start](#quick-start) · [GitHub Actions](#use-it-in-github-actions) · [Atlantis](examples/atlantis/README.md)
 
-## One rollout, two regions
+## Example
 
-In the [sample plans](testdata), one image update could restart the API
-gateway in two production regions. Lutine shows the diff once and rates
-the rollout **critical**.
+A pull request releases a new API gateway version in two production regions.
+In one of them, it also adds an S3 permission and changes a webhook token.
 
-```diff
--        image = "ghcr.io/acme/api-gateway:v2.4.0"
-+        image = "ghcr.io/acme/api-gateway:v2.5.0"
-```
+Terraform prints a separate plan for each region. Lutine writes one review,
+with the risks first. This is a shortened copy:
 
-Only `eu-west-1` adds `s3:ListBucket` and rotates a webhook token. Lutine
-lists both separately and shows the rotation as `[SENSITIVE]` → `[SENSITIVE:changed]`.
+> ### 🔴 Plan Review — `CRITICAL` risk
+>
+> - 🔴 **`multi-region-prod-change`**: Modifies `nomad_job` across 2 production regions simultaneously (`eu-west-1`, `us-east-1`)
+> - 🟠 **`security-boundary-change`**: 1 IAM/policy/network boundary resource(s) modified
+>
+> **`nomad_job`** in `prod-eu-west-1` and `prod-us-east-1`
+> ```diff
+> -        image = "ghcr.io/acme/api-gateway:v2.4.0"
+> +        image = "ghcr.io/acme/api-gateway:v2.5.0"
+> ```
+>
+> **`aws_iam_policy`** in `prod-eu-west-1`
+> ```diff
+> -        "s3:GetObject"
+> +        "s3:GetObject",
+> +        "s3:ListBucket"
+> ```
+>
+> **`vault_generic_secret`** in `prod-eu-west-1`
+> - `data_json`: `[SENSITIVE]` → `[SENSITIVE:changed]`
+
+- The risk is critical because the gateway could restart in both regions at once.
+- The image change is the same in both regions, so it appears once.
+- You can see that the token changed, but not its value.
 
 ## Quick start
 
