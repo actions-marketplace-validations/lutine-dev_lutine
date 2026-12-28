@@ -63,8 +63,9 @@ terraform show -json plan.tfplan \
 <summary>Instructions for coding agents (AGENTS.md or CLAUDE.md)</summary>
 
 ```text
-Review the saved plan before applying it.
-  terraform show -json plan.tfplan | lutine render --fail-on high
+Create the plan with its output hidden, then review it before applying.
+  terraform plan -out=plan.tfplan > /dev/null &&
+    terraform show -json plan.tfplan | lutine render --fail-on high
 
 Read only the review. Keep the plan and raw JSON private.
 On exit 2, stop and ask about the high or critical findings.
