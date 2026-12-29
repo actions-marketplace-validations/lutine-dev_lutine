@@ -419,7 +419,7 @@ func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	githubToken := fs.String("github-token", "", "GitHub token for sticky PR comments (default: GITHUB_TOKEN env)")
 	githubAPIURL := fs.String("github-api-url", "", "GitHub REST API base URL (default: GITHUB_API_URL env or https://api.github.com)")
 	commentKey := fs.String("comment-key", "default", "Sticky PR comment marker key")
-	gitlabComment := fs.Bool("gitlab-comment", false, "Post or update a sticky merge request comment on GitLab, with the token in GITLAB_TOKEN (needs the api scope)")
+	gitlabComment := fs.Bool("gitlab-comment", false, "Post or update a sticky merge request comment on GitLab, with the token in GITLAB_TOKEN (api scope, or fine-grained Work Item: Create, Read, Update and User: Read)")
 	gitlabAPIURL := fs.String("gitlab-api-url", "", "GitLab REST API base URL (default: CI_API_V4_URL env or "+gitlab.DefaultAPIBaseURL+")")
 	bundlePath := fs.String("bundle", "", "Render a prebuilt, trusted scrubbed bundle.v1.json (validated first; incompatible with raw-plan flags; --github-comment and --gitlab-comment use its repository and PR number)")
 

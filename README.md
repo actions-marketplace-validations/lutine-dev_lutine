@@ -145,15 +145,29 @@ terraform show -json plan.tfplan | lutine render \
   --fail-on critical
 ```
 
-Set the CI/CD variable `GITLAB_TOKEN` to a token with the `api` scope from a user
-or project bot with the Reporter role. Mask it, and don't protect it: merge
-request pipelines don't get protected variables. `CI_JOB_TOKEN` can't write comments.
-
-Everyone who can push a branch can read this token, so don't use one from a
-maintainer. Pipelines of forks don't get it, and the job fails there.
-
 The [example pipeline](examples/gitlab-ci/terraform-plan-review.gitlab-ci.yml)
 plans several regions in parallel and reviews them together.
+
+### GitLab token
+
+Create one of these tokens and save it as the CI/CD variable `GITLAB_TOKEN`.
+`CI_JOB_TOKEN` can't write comments.
+
+| Token | What to select |
+| --- | --- |
+| Fine-grained personal access token | Access to this project only. On the **Group and project** tab, **Work Item**: Create, Read and Update. On the **User** tab, **User**: Read |
+| Legacy personal access token | The `api` scope |
+| Project access token | The `api` scope and the Reporter role. On gitlab.com, this needs Premium |
+
+GitLab counts merge request comments as work items. Lutine reads the user to
+tell its own comment from one that somebody else copied. Without **Update** or
+**User**: Read, the first comment works and the next push fails.
+
+Mask the variable, and don't protect it: merge request pipelines don't get
+protected variables unless both branches are protected. Everyone who can push
+a branch can read the token, so create it from an account that only has the
+Reporter role on this project. Pipelines of forks don't get it, and the job
+fails there.
 
 ## Project
 

@@ -3,9 +3,10 @@
 # the merge request. Never keep saved plans or raw plan JSON as artifacts.
 #
 # Add a CI/CD variable GITLAB_TOKEN: masked, and not protected, because merge request
-# pipelines don't get protected variables. CI_JOB_TOKEN can't write comments.
-# Everyone who can push a branch can read this token. Use a project access token
-# with the Reporter role and the api scope, not the token of a maintainer.
+# pipelines don't get protected variables. CI_JOB_TOKEN can't write comments. The token
+# needs the api scope. A fine-grained token needs Work Item: Create, Read and Update on
+# this project, and User: Read. Everyone who can push a branch can read it, so create it
+# from an account that only has the Reporter role.
 
 stages: [plan, review]
 

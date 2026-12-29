@@ -65,7 +65,7 @@ type client struct {
 // Anyone can copy the marker into a note, so the marker alone never selects one to update.
 func UpsertMRNote(ctx context.Context, opts NoteOptions) (*NoteResult, error) {
 	if strings.TrimSpace(opts.Token) == "" {
-		return nil, errors.New("gitlab token is required: set GITLAB_TOKEN to a token with the api scope (CI_JOB_TOKEN can't write comments)")
+		return nil, errors.New("gitlab token is required: set GITLAB_TOKEN to a token with the api scope, or a fine-grained one with Work Item: Create, Read, Update and User: Read (CI_JOB_TOKEN can't write comments)")
 	}
 	project := strings.TrimSpace(opts.Project)
 	if !validProject(project) {
