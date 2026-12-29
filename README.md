@@ -72,7 +72,7 @@ sharing it. Lutine [can miss unmarked secrets](docs/security-model.md#limits-of-
 
 ```bash
 terraform show -json plan.tfplan \
-  | docker run --rm -i --network=none ghcr.io/lutine-dev/lutine:0.1.12 \
+  | docker run --rm -i --network=none ghcr.io/lutine-dev/lutine:0.1.13 \
     render --format html > preview.html
 ```
 
@@ -103,7 +103,7 @@ Add these steps after `terraform plan -out=plan.tfplan`. The PR job needs
 
 ```yaml
 - run: terraform show -json plan.tfplan > "$RUNNER_TEMP/plan.json"
-- uses: lutine-dev/lutine@32e9e42ebc733c69b615e8bc28c92a53ff1d9701 # v0.1.12
+- uses: lutine-dev/lutine@fea93eb1839eef736d9523c9ff7215ba6c2f95cd # v0.1.13
   with:
     plans: ${{ runner.temp }}/plan.json
     fail-on: critical
@@ -128,7 +128,7 @@ input selects a binary. The action reuses an exact version match or verifies
 the download against `checksums.txt`.
 
 Verify release provenance with `gh attestation verify <archive> --repo lutine-dev/lutine`.
-For Docker, use `oci://ghcr.io/lutine-dev/lutine:0.1.12` in place of `<archive>`.
+For Docker, use `oci://ghcr.io/lutine-dev/lutine:0.1.13` in place of `<archive>`.
 
 ## Use it in GitLab CI
 

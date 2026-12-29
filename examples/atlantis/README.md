@@ -18,7 +18,7 @@ digest because they handle raw plans.
 ```dockerfile
 FROM ghcr.io/runatlantis/atlantis:v0.50.0@sha256:83570c831dd301871704b02375a20914a2d14cdb3192ea66170877e4aad05832
 COPY --from=ghcr.io/opentofu/opentofu:1.13.13-minimal@sha256:2cacb6e552b6f985af5bd6f8b47f7ac23c4454c04c1d738f87f2477b7d9ee7dd /usr/local/bin/tofu /usr/local/bin/tofu
-COPY --from=ghcr.io/lutine-dev/lutine:0.1.12@sha256:e57ada4c484637bd355bd027a220b5026666c10f588112e53e9358d0cd73e6b3 /lutine /usr/local/bin/lutine
+COPY --from=ghcr.io/lutine-dev/lutine:0.1.13@sha256:b1a45e358e71e35cb60e1242c91cbc8e0a1a0620832e46af098a406dde982b74 /lutine /usr/local/bin/lutine
 COPY lutine.tmpl /etc/atlantis/templates/lutine.tmpl
 COPY .lutine.yaml /etc/atlantis/.lutine.yaml
 ```
