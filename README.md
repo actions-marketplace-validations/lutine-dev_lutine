@@ -3,7 +3,7 @@
 Lutine turns Terraform and OpenTofu plans into one pull request review.
 The CLI groups repeated changes, flags risks and masks sensitive values locally.
 
-**[Open a sample review](https://lutine.dev/sample-review.html)** · [Quick start](#quick-start) · [GitHub Actions](#use-it-in-github-actions) · [Atlantis](examples/atlantis/README.md)
+**[Open a sample review](https://lutine.dev/sample-review.html)** · [Quick start](#quick-start) · [GitHub Actions](#use-it-in-github-actions) · [GitLab CI](#use-it-in-gitlab-ci) · [Atlantis](examples/atlantis/README.md)
 
 ## Example
 
@@ -129,6 +129,45 @@ the download against `checksums.txt`.
 
 Verify release provenance with `gh attestation verify <archive> --repo lutine-dev/lutine`.
 For Docker, use `oci://ghcr.io/lutine-dev/lutine:0.1.12` in place of `<archive>`.
+
+## Use it in GitLab CI
+
+From v0.1.13, `--gitlab-comment` posts the review on the merge request and
+updates it on each push. Add this to the script of a merge request pipeline,
+after `terraform plan -out=plan.tfplan`.
+
+```bash
+terraform show -json plan.tfplan | lutine render \
+  --gitlab-comment \
+  --project prod-eu-west-1 \
+  --repo "$CI_MERGE_REQUEST_PROJECT_PATH" \
+  --pr "$CI_MERGE_REQUEST_IID" \
+  --fail-on critical
+```
+
+The [example pipeline](examples/gitlab-ci/terraform-plan-review.gitlab-ci.yml)
+plans several regions in parallel and reviews them together.
+
+### GitLab token
+
+Create one of these tokens and save it as the CI/CD variable `GITLAB_TOKEN`.
+`CI_JOB_TOKEN` can't write comments.
+
+| Token | What to select |
+| --- | --- |
+| Fine-grained personal access token | Access to this project only. On the **Group and project** tab, **Work Item**: Create, Read and Update. On the **User** tab, **User**: Read |
+| Legacy personal access token | The `api` scope |
+| Project access token | The `api` scope and the Reporter role. On gitlab.com, this needs Premium |
+
+GitLab counts merge request comments as work items. Lutine reads the user to
+tell its own comment from one that somebody else copied. Without **Update** or
+**User**: Read, the first comment works and the next push fails.
+
+Mask the variable, and don't protect it: merge request pipelines don't get
+protected variables unless both branches are protected. Everyone who can push
+a branch can read the token, so create it from an account that only has the
+Reporter role on this project. Pipelines of forks don't get it, and the job
+fails there.
 
 ## Project
 

@@ -287,7 +287,7 @@ func (l entryList) note(omitted int, viewURL string) string {
 	if viewURL != "" {
 		link = fmt.Sprintf(" [View all](%s).", viewURL)
 	}
-	return fmt.Sprintf("> **%d %s omitted** to stay within GitHub's single-comment limit.%s\n\n", omitted, l.kind, link)
+	return fmt.Sprintf("> **%d %s omitted** to stay within the comment size limit.%s\n\n", omitted, l.kind, link)
 }
 
 // noteBytes is the most room a note about omitted entries can take.
@@ -790,7 +790,7 @@ func htmlCode(s string) string {
 	return "<code>" + html.EscapeString(lineBreaks.Replace(s)) + "</code>"
 }
 
-// plainWord matches words that mean nothing to Markdown, HTML or GitHub's autolinker.
+// plainWord matches words that mean nothing to Markdown, HTML or the autolinkers of GitHub and GitLab.
 var plainWord = regexp.MustCompile(`^(\pL+([-/'()]+\pL+)*|[0-9]{1,6}|->|→|[-–—+=&/])$`)
 
 // plainText renders prose that may quote plan values. Ordinary words stay as they are, and

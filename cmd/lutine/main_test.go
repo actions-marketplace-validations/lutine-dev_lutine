@@ -1852,3 +1852,43 @@ func TestPushAggregateUploadsScrubbedArtifact(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRenderGitLabComment(t *testing.T) {
+	f1, _ := fixturePaths(t)
+	var posted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer glpat-env" {
+			t.Errorf("Authorization = %q", got)
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		var payload struct {
+			Body string `json:"body"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		posted = append(posted, r.URL.EscapedPath()+" "+payload.Body)
+		_, _ = w.Write([]byte(`{"id":12}`))
+	}))
+	defer srv.Close()
+	t.Setenv("CI_API_V4_URL", srv.URL+"/api/v4")
+	t.Setenv("GITLAB_TOKEN", "glpat-env")
+
+	var out, errBuf bytes.Buffer
+	args := []string{"render", "--repo", "acme/platform/infra", "--pr", "42", "--gitlab-comment", "--comment-key", "k1", "--fail-on", "none"}
+	if code := run(append(args, f1), strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("exit %d (stderr: %s)", code, errBuf.String())
+	}
+	if len(posted) != 1 || !strings.HasPrefix(posted[0], "/api/v4/projects/acme%2Fplatform%2Finfra/merge_requests/42/notes <!-- LUTINE_COMMENT_KEY:k1 -->") {
+		t.Errorf("unexpected comments: %q", posted)
+	}
+	if want := "gitlab comment created: id=12 url=" + srv.URL + "/acme/platform/infra/-/merge_requests/42#note_12"; !strings.Contains(errBuf.String(), want) {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+
+	errBuf.Reset()
+	if code := run(append(args, "--github-comment", f1), strings.NewReader(""), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "cannot be combined") {
+		t.Errorf("exit %d, stderr %q", code, errBuf.String())
+	}
+}
