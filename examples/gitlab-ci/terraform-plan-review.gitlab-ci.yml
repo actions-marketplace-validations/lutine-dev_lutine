@@ -1,0 +1,83 @@
+# Each plan job masks one plan. The review job groups repeated changes across
+# regions, checks for simultaneous production rollouts and updates one comment on
+# the merge request. Never keep saved plans or raw plan JSON as artifacts.
+#
+# Add a CI/CD variable GITLAB_TOKEN: masked, and not protected, because merge request
+# pipelines don't get protected variables. CI_JOB_TOKEN can't write comments.
+# Everyone who can push a branch can read this token. Use a project access token
+# with the Reporter role and the api scope, not the token of a maintainer.
+
+stages: [plan, review]
+
+variables:
+  # Update the version and both checksums together, from checksums.txt in the release.
+  LUTINE_VERSION: "0.1.13"
+  LUTINE_SHA256_AMD64: "0000000000000000000000000000000000000000000000000000000000000000"
+  LUTINE_SHA256_ARM64: "0000000000000000000000000000000000000000000000000000000000000000"
+
+.lutine:
+  image:
+    name: ghcr.io/opentofu/opentofu:1.13.13@sha256:d81dd6c4c57a513130c322e491ee88aa0524ff210e84a0b2f117f36f789bcf5a
+    entrypoint: [""]
+  interruptible: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - infra/**/*
+        - .lutine.yaml
+  before_script:
+    - |
+      case "$(uname -m)" in
+        x86_64)  arch=amd64; expected="$LUTINE_SHA256_AMD64" ;;
+        aarch64) arch=arm64; expected="$LUTINE_SHA256_ARM64" ;;
+        *) echo "Unsupported CPU type: $(uname -m)" >&2; exit 1 ;;
+      esac
+      wget -q -O /tmp/lutine.tar.gz "https://github.com/lutine-dev/lutine/releases/download/v${LUTINE_VERSION}/lutine_${LUTINE_VERSION}_linux_${arch}.tar.gz"
+      echo "${expected}  /tmp/lutine.tar.gz" | sha256sum -c -
+      tar -xzf /tmp/lutine.tar.gz -C /usr/local/bin lutine
+
+plan:
+  extends: .lutine
+  stage: plan
+  parallel:
+    matrix:
+      - PROJECT: prod-eu-west-1
+        DIR: infra/prod/eu-west-1
+      - PROJECT: prod-us-east-1
+        DIR: infra/prod/us-east-1
+      - PROJECT: staging-eu-west-1
+        DIR: infra/staging/eu-west-1
+  script:
+    # Configure cloud credentials here, for example with id_tokens.
+    - cd "$DIR"
+    - tofu init -input=false
+    - |
+      # Hide successful plan output. The last 40 lines on failure may contain secrets.
+      if ! tofu plan -input=false -no-color -out=/tmp/plan.tfplan >/tmp/plan.log 2>&1; then
+        echo "tofu plan failed for ${PROJECT} (see last 40 lines):" >&2
+        tail -n 40 /tmp/plan.log >&2
+        exit 1
+      fi
+    - mkdir -p "$CI_PROJECT_DIR/scrubbed-plans"
+    # Add --paranoid to hide remaining plain values before upload.
+    - tofu show -json /tmp/plan.tfplan | lutine scrub --project "$PROJECT" --out "$CI_PROJECT_DIR/scrubbed-plans/$PROJECT.scrubbed.json"
+  artifacts:
+    paths: [scrubbed-plans/]
+    expire_in: 1 day
+
+review:
+  extends: .lutine
+  stage: review
+  script:
+    # A merge request can change .lutine.yaml and this file. Review changes to them with care.
+    - >
+      lutine render
+      --gitlab-comment
+      --comment-key infra-multi-region
+      --repo "$CI_MERGE_REQUEST_PROJECT_PATH"
+      --pr "$CI_MERGE_REQUEST_IID"
+      --commit "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      --runner gitlab-ci
+      --config .lutine.yaml
+      --fail-on critical
+      scrubbed-plans/*.scrubbed.json

@@ -2,6 +2,8 @@
 
 Atlantis runs `plan` and `apply` and keeps its locks and credentials.
 Lutine reads each saved plan inside the Atlantis container.
+Atlantis posts the comment, so [repos.yaml](repos.yaml) works on GitHub and GitLab.
+The combined review needs the Lutine server, which works with github.com only.
 
 - Use [repos.yaml](repos.yaml) for one review per project.
 - Use [repos-server.yaml](repos-server.yaml) for [one review across projects](#5-multi-project-pr-aggregation-with-lutine-server).

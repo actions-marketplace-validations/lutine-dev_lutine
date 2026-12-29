@@ -3,7 +3,7 @@
 Lutine turns Terraform and OpenTofu plans into one pull request review.
 The CLI groups repeated changes, flags risks and masks sensitive values locally.
 
-**[Open a sample review](https://lutine.dev/sample-review.html)** · [Quick start](#quick-start) · [GitHub Actions](#use-it-in-github-actions) · [Atlantis](examples/atlantis/README.md)
+**[Open a sample review](https://lutine.dev/sample-review.html)** · [Quick start](#quick-start) · [GitHub Actions](#use-it-in-github-actions) · [GitLab CI](#use-it-in-gitlab-ci) · [Atlantis](examples/atlantis/README.md)
 
 ## Example
 
@@ -129,6 +129,31 @@ the download against `checksums.txt`.
 
 Verify release provenance with `gh attestation verify <archive> --repo lutine-dev/lutine`.
 For Docker, use `oci://ghcr.io/lutine-dev/lutine:0.1.12` in place of `<archive>`.
+
+## Use it in GitLab CI
+
+From v0.1.13, `--gitlab-comment` posts the review on the merge request and
+updates it on each push. Add this to the script of a merge request pipeline,
+after `terraform plan -out=plan.tfplan`.
+
+```bash
+terraform show -json plan.tfplan | lutine render \
+  --gitlab-comment \
+  --project prod-eu-west-1 \
+  --repo "$CI_MERGE_REQUEST_PROJECT_PATH" \
+  --pr "$CI_MERGE_REQUEST_IID" \
+  --fail-on critical
+```
+
+Set the CI/CD variable `GITLAB_TOKEN` to a token with the `api` scope from a user
+or project bot with the Reporter role. Mask it, and don't protect it: merge
+request pipelines don't get protected variables. `CI_JOB_TOKEN` can't write comments.
+
+Everyone who can push a branch can read this token, so don't use one from a
+maintainer. Pipelines of forks don't get it, and the job fails there.
+
+The [example pipeline](examples/gitlab-ci/terraform-plan-review.gitlab-ci.yml)
+plans several regions in parallel and reviews them together.
 
 ## Project
 

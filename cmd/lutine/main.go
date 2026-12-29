@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/lutine-dev/lutine/internal/github"
+	"github.com/lutine-dev/lutine/internal/gitlab"
 	"github.com/lutine-dev/lutine/pkg/bundle"
 	"github.com/lutine-dev/lutine/pkg/config"
 	"github.com/lutine-dev/lutine/pkg/dedup"
@@ -114,6 +115,7 @@ Examples:
   lutine render --format html --out preview.html testdata/prod-eu-west-1.json testdata/prod-us-east-1.json
   lutine render --plan prod-eu-west-1=prod-eu-west-1/plan.json --plan prod-us-east-1=prod-us-east-1/plan.json
   lutine render --github-comment --repo org/infra --pr 42 --fail-on high scrubbed-plans/*.scrubbed.json
+  lutine render --gitlab-comment --repo group/subgroup/infra --pr 42 --fail-on high scrubbed-plans/*.scrubbed.json
   lutine render --bundle bundle.v1.json --format html --out preview.html
   lutine push --server https://review.example.com --oidc --repo org/infra --pr 42 testdata/*.json
   tofu show -json plan.tfplan | lutine push --aggregate --server https://review.example.com --project prod-eu --repo org/infra --pr 42 --commit "$HEAD_COMMIT"
@@ -138,7 +140,7 @@ func registerBuildFlags(fs *flag.FlagSet, bf *buildPlanFlags) {
 	fs.Var(&bf.planFlags, "plan", "Path or name=path to Terraform/OpenTofu JSON plan (repeatable; use '-' for stdin)")
 	fs.StringVar(&bf.projectName, "project", "", "Project name for a single plan or stdin (use --plan name=path for multiple plans)")
 	fs.StringVar(&bf.repo, "repo", "", "Repository name (e.g. org/infra)")
-	fs.IntVar(&bf.prNum, "pr", 0, "Pull request number")
+	fs.IntVar(&bf.prNum, "pr", 0, "Pull request or merge request number")
 	fs.StringVar(&bf.commitSHA, "commit", "", "Commit SHA")
 	fs.StringVar(&bf.author, "author", "", "PR or commit author username (e.g. GitHub login)")
 	fs.StringVar(&bf.runner, "runner", "", "Runner name (atlantis, github-actions, spacelift, etc.)")
@@ -417,7 +419,9 @@ func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	githubToken := fs.String("github-token", "", "GitHub token for sticky PR comments (default: GITHUB_TOKEN env)")
 	githubAPIURL := fs.String("github-api-url", "", "GitHub REST API base URL (default: GITHUB_API_URL env or https://api.github.com)")
 	commentKey := fs.String("comment-key", "default", "Sticky PR comment marker key")
-	bundlePath := fs.String("bundle", "", "Render a prebuilt, trusted scrubbed bundle.v1.json (validated first; incompatible with raw-plan flags; --github-comment uses its repository and PR number)")
+	gitlabComment := fs.Bool("gitlab-comment", false, "Post or update a sticky merge request comment on GitLab, with the token in GITLAB_TOKEN (needs the api scope)")
+	gitlabAPIURL := fs.String("gitlab-api-url", "", "GitLab REST API base URL (default: CI_API_V4_URL env or "+gitlab.DefaultAPIBaseURL+")")
+	bundlePath := fs.String("bundle", "", "Render a prebuilt, trusted scrubbed bundle.v1.json (validated first; incompatible with raw-plan flags; --github-comment and --gitlab-comment use its repository and PR number)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -425,6 +429,9 @@ func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 
 	if *maxBytes < 0 {
 		return fmt.Errorf("--max-bytes must be >= 0")
+	}
+	if *githubComment && *gitlabComment {
+		return fmt.Errorf("--github-comment and --gitlab-comment cannot be combined")
 	}
 
 	b, cfg, err := loadBundle(fs, &bf, *bundlePath, stdin)
@@ -511,6 +518,33 @@ func runRender(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			action = "updated"
 		}
 		fmt.Fprintf(stderr, "github comment %s: id=%d url=%s\n", action, res.CommentID, res.HTMLURL)
+	}
+
+	if *gitlabComment {
+		apiURL := strings.TrimSpace(*gitlabAPIURL)
+		if apiURL == "" {
+			apiURL = strings.TrimSpace(os.Getenv("CI_API_V4_URL"))
+		}
+		body := markdownOut
+		if body == "" {
+			body = render.RenderMarkdown(b, mdOpts)
+		}
+		res, err := gitlab.UpsertMRNote(context.Background(), gitlab.NoteOptions{
+			BaseURL:   apiURL,
+			Token:     os.Getenv("GITLAB_TOKEN"),
+			Project:   b.Context.Repo,
+			MRIID:     b.Context.PRNumber,
+			Body:      body,
+			MarkerKey: *commentKey,
+		})
+		if err != nil {
+			return fmt.Errorf("gitlab sticky comment: %w", err)
+		}
+		action := "created"
+		if res.Updated {
+			action = "updated"
+		}
+		fmt.Fprintf(stderr, "gitlab comment %s: id=%d url=%s\n", action, res.NoteID, res.URL)
 	}
 
 	if failThreshold != "" && risk.Rank(b.Summary.MaxRisk) >= risk.Rank(failThreshold) {
